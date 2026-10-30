@@ -1,11 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { m, AnimatePresence } from 'framer-motion';
 
-// Global toast trigger event
+let toastSeq = 0;
+
+// Global toast trigger event. `text` may be a string or a React node; it is
+// rendered as content, never as HTML, so user words can't inject markup.
 export function showToast(text, action, onAction) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('vocapp:toast', {
-      detail: { text, action, onAction, id: Date.now() }
+      detail: { text, action, onAction, id: `${Date.now()}-${++toastSeq}` }
     }));
   }
 }
@@ -29,12 +32,14 @@ export function ToastContainer() {
 
   return (
     <div
+      role="status"
+      aria-live="polite"
       style={{
         position: 'fixed',
-        bottom: '96px',
+        bottom: 'calc(96px + env(safe-area-inset-bottom, 0px))',
         left: '50%',
         transform: 'translateX(-50%)',
-        zIndex: 100,
+        zIndex: 300,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
@@ -44,12 +49,12 @@ export function ToastContainer() {
         maxWidth: '380px'
       }}
     >
-      <AnimatePresence>
+      <AnimatePresence initial={false}>
         {toasts.map((t) => (
           <ToastItem
             key={t.id}
             toast={t}
-            onDismiss={() => removeToast(t.id)}
+            onDismiss={removeToast}
           />
         ))}
       </AnimatePresence>
@@ -58,18 +63,21 @@ export function ToastContainer() {
 }
 
 function ToastItem({ toast, onDismiss }) {
+  const onDismissRef = useRef(onDismiss);
+  useEffect(() => { onDismissRef.current = onDismiss; }, [onDismiss]);
+
+  // One timer per toast: a newer toast arriving must not restart this one.
   useEffect(() => {
-    const timeout = setTimeout(() => {
-      onDismiss();
-    }, toast.action ? 4500 : 2600);
+    const timeout = setTimeout(() => onDismissRef.current(toast.id), toast.action ? 4500 : 2600);
     return () => clearTimeout(timeout);
-  }, [toast, onDismiss]);
+  }, [toast.id, toast.action]);
 
   return (
     <m.div
+      layout
       initial={{ opacity: 0, y: 20, scale: 0.94 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 15, scale: 0.96 }}
+      exit={{ opacity: 0, y: 12, scale: 0.96, transition: { duration: 0.18 } }}
       transition={{ type: 'spring', stiffness: 350, damping: 28 }}
       style={{
         background: 'rgba(30, 30, 34, 0.92)',
@@ -90,13 +98,14 @@ function ToastItem({ toast, onDismiss }) {
         fontWeight: 500
       }}
     >
-      <span dangerouslySetInnerHTML={{ __html: toast.text }} />
+      <span style={{ minWidth: 0 }}>{toast.text}</span>
       {toast.action && (
         <button
           onClick={() => {
             if (toast.onAction) toast.onAction();
-            onDismiss();
+            onDismiss(toast.id);
           }}
+          className="press"
           style={{
             background: 'var(--card3)',
             color: 'var(--acc2)',

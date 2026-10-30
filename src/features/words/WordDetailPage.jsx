@@ -2,16 +2,28 @@ import React, { useState, useMemo } from 'react';
 import { useEdgeBack } from '../../motion/useEdgeBack';
 import StrengthBars from '../../ui/StrengthBars';
 import Button from '../../ui/Button';
+import NavBar from '../../ui/NavBar';
 import { showToast } from '../../ui/Toast';
 import { deleteLearnedWord, deletePendingWord, restorePendingWord } from '../../services/db';
 import { useData } from '../../data/DataProvider';
 import { safeStr, toCollocations, toCommonMistakes, renderMistake } from './wordFormat';
 import { getWordStrength, nextReviewLabel, savedLabel, restoreLearnedWord, STRENGTH_LABELS } from './wordStatus';
 
-export function WordDetailPage({ word, onBack = () => {}, isInline = false }) {
-  const { currentUser, craft } = useData();
+export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = false, backLabel = 'Words', onPractice = null }) {
+  const { currentUser, craft, words, pendingWords } = useData();
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isRemoving, setIsRemoving] = useState(false);
   const containerRef = useEdgeBack({ onPop: onBack, enabled: !isInline });
+
+  // Follow the live document (a review or a saved word being practised updates
+  // it while this page is open); fall back to the snapshot once it's gone.
+  const word = useMemo(() => {
+    const key = wordProp?.id || (wordProp?.word || '').toLowerCase();
+    const pool = wordProp?.status === 'pending' ? pendingWords : words;
+    const live = (pool || []).find(w => (w.id || (w.word || '').toLowerCase()) === key)
+      || (words || []).find(w => (w.id || (w.word || '').toLowerCase()) === key);
+    return live ? { ...wordProp, ...live } : wordProp;
+  }, [wordProp, words, pendingWords]);
 
   const isSaved = word.status === 'pending';
   const headword = word.word || '';
@@ -37,45 +49,43 @@ export function WordDetailPage({ word, onBack = () => {}, isInline = false }) {
     [craft, headword]
   );
 
+  const [speaking, setSpeaking] = useState(false);
   const handleSpeak = () => {
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(headword);
       u.lang = 'en-GB';
       u.rate = 0.95;
+      u.onend = () => setSpeaking(false);
+      u.onerror = () => setSpeaking(false);
+      setSpeaking(true);
       window.speechSynthesis.speak(u);
     }
   };
 
-  const handleRemove = async () => {
-    if (!currentUser?.uid) return;
-    try {
-      if (isSaved) {
-        await deletePendingWord(currentUser.uid, word.id || headword.toLowerCase());
-      } else {
-        await deleteLearnedWord(currentUser.uid, word.id || headword.toLowerCase());
-      }
-      onBack();
-      showToast(
-        `“${headword}” removed`,
-        'Undo',
-        async () => {
-          try {
-            if (isSaved) {
-              await restorePendingWord(currentUser.uid, word);
-            } else {
-              await restoreLearnedWord(currentUser.uid, word);
-            }
-          } catch (err) {
-            console.error('Error restoring word:', err);
-            showToast(`Couldn’t restore “${headword}”`);
-          }
-        }
-      );
-    } catch (err) {
+  // Optimistic like the Saved list: the local cache drops the word at once,
+  // while the server ack (which never comes offline) settles in the background.
+  const handleRemove = () => {
+    if (!currentUser?.uid || isRemoving) return;
+    setIsRemoving(true);
+    const id = word.id || headword.toLowerCase();
+    const removal = isSaved ? deletePendingWord(currentUser.uid, id) : deleteLearnedWord(currentUser.uid, id);
+    removal.catch((err) => {
       console.error('Error removing word:', err);
       showToast(`Couldn’t remove “${headword}”. Try again.`);
-    }
+    });
+    onBack();
+    showToast(
+      `“${headword}” removed`,
+      'Undo',
+      () => {
+        const restore = isSaved ? restorePendingWord(currentUser.uid, word) : restoreLearnedWord(currentUser.uid, word);
+        restore.catch((err) => {
+          console.error('Error restoring word:', err);
+          showToast(`Couldn’t restore “${headword}”`);
+        });
+      }
+    );
   };
 
   return (
@@ -90,66 +100,35 @@ export function WordDetailPage({ word, onBack = () => {}, isInline = false }) {
       }}
     >
       {/* Top Header Bar with Back Button */}
-      <header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 10,
-          background: 'rgba(11, 11, 13, 0.84)',
-          backdropFilter: 'blur(22px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(22px) saturate(180%)',
-          borderBottom: '0.5px solid var(--line)',
-          height: 'var(--topH)',
-          display: 'flex',
-          alignItems: 'flex-end',
-          paddingBottom: '8px',
-          paddingLeft: '12px',
-          paddingRight: '16px',
-          justifyContent: 'space-between'
-        }}
-      >
-        {!isInline ? (
+      <NavBar
+        backLabel={backLabel}
+        onBack={isInline ? null : onBack}
+        title=""
+        right={(
           <button
-            onClick={onBack}
+            type="button"
+            onClick={handleSpeak}
+            className={`press speak ${speaking ? 'on' : ''}`}
             style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '18px',
+              background: 'var(--card2)',
               display: 'flex',
               alignItems: 'center',
-              gap: '4px',
-              color: 'var(--acc2)',
-              fontSize: '16px',
-              fontWeight: 500,
+              justifyContent: 'center',
+              gap: '2.5px',
               cursor: 'pointer'
             }}
+            aria-label={`Pronounce ${headword}`}
           >
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="m15 18-6-6 6-6" />
-            </svg>
-            Words
+            <i style={{ width: '3px', height: '6px', borderRadius: '2px', background: 'var(--acc2)' }} />
+            <i style={{ width: '3px', height: '12px', borderRadius: '2px', background: 'var(--acc2)' }} />
+            <i style={{ width: '3px', height: '16px', borderRadius: '2px', background: 'var(--acc2)' }} />
+            <i style={{ width: '3px', height: '8px', borderRadius: '2px', background: 'var(--acc2)' }} />
           </button>
-        ) : (
-          <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--mute)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Word Detail
-          </div>
         )}
-        <button
-          onClick={handleSpeak}
-          style={{
-            width: '36px',
-            height: '36px',
-            borderRadius: '18px',
-            background: 'var(--card2)',
-            display: 'grid',
-            placeItems: 'center',
-            cursor: 'pointer'
-          }}
-          aria-label="Hear pronunciation"
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M11 5 6 9H2v6h4l5 4V5z" />
-            <path d="M15.5 8.5a5 5 0 0 1 0 7" />
-          </svg>
-        </button>
-      </header>
+      />
 
       {/* Hero Title & Pronunciation */}
       <div style={{ padding: '16px 20px 4px' }}>
@@ -198,6 +177,14 @@ export function WordDetailPage({ word, onBack = () => {}, isInline = false }) {
       <p style={{ fontSize: '20px', lineHeight: 1.45, margin: '16px 20px 0', color: 'var(--fg)' }}>
         {definition}
       </p>
+
+      {isSaved && onPractice && (
+        <div style={{ margin: '18px 20px 0' }}>
+          <Button variant="pri" onClick={() => onPractice(word)}>
+            Practice now · 3 sentences
+          </Button>
+        </div>
+      )}
 
       {/* Memory Strength Block */}
       {!isSaved && (
@@ -350,8 +337,8 @@ export function WordDetailPage({ word, onBack = () => {}, isInline = false }) {
                 <Button variant="grey" size="sm" onClick={() => setIsDeleting(false)}>
                   Keep it
                 </Button>
-                <Button variant="danger" size="sm" onClick={handleRemove}>
-                  Remove
+                <Button variant="danger" size="sm" onClick={handleRemove} disabled={isRemoving}>
+                  {isRemoving ? 'Removing…' : 'Remove'}
                 </Button>
               </div>
             </div>

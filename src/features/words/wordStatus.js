@@ -5,7 +5,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Mirrors the SRS ladder in db.updateWordSRS (1 → 3 → 7 → 14 → ×2).
 // Mastered strictly means interval >= 21, matching DataProvider.masteredWords.
-export const STRENGTH_LABELS = ['Not practised yet', 'Weak', 'Getting there', 'Strong', 'Mastered'];
+export const STRENGTH_LABELS = ['Not practiced yet', 'Weak', 'Getting there', 'Strong', 'Mastered'];
 
 export function getWordStrength(word) {
   if (!word || word.status === 'pending') return 0;

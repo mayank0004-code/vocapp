@@ -8,6 +8,9 @@ export function SessionCard({
   drillsRemaining = 2,
   tuneUpLabel = 'Flow',
   itemsDone = 0,
+  totalItems = 0,
+  reviewsDone = 0,
+  wordWritten = false,
   streak = 0,
   highestStreak = 0,
   activeDates = [],
@@ -16,7 +19,16 @@ export function SessionCard({
   onOnlyReviews = () => {},
   onOnlyDrills = () => {}
 }) {
-  const isSessionDone = itemsDone >= 12;
+  const isSessionDone = totalItems > 0 && itemsDone >= totalItems;
+  const itemsLeft = Math.max(0, totalItems - itemsDone);
+  // Rough time left: ~15s a review, ~1 min a sentence, ~1 min a drill
+  const minutesLeft = Math.max(1, Math.round(dueWordsCount * 0.25 + (!wordWritten && targetWord ? 3 : 0) + drillsRemaining));
+  const reviewsFinished = dueWordsCount === 0 && reviewsDone > 0;
+  const drillsFinished = drillsRemaining <= 0;
+  const struck = (done) => ({
+    textDecoration: done ? 'line-through' : 'none',
+    color: done ? 'var(--mute)' : 'var(--fg2)'
+  });
 
   // Week days calculation
   const dayNames = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -34,7 +46,6 @@ export function SessionCard({
 
   return (
     <section
-      key={activationKey}
       style={{
         margin: '12px 16px 0',
         padding: '20px',
@@ -68,17 +79,17 @@ export function SessionCard({
         style={{ display: 'flex', alignItems: 'center', gap: '16px', position: 'relative', zIndex: 1, '--i': 0 }}
         className="card-cascade"
       >
-        <ProgressRing current={itemsDone} total={12} size={64} animate={true} activationKey={activationKey} />
+        <ProgressRing current={itemsDone} total={Math.max(1, totalItems)} size={64} animate={true} activationKey={activationKey} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
           <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 600, letterSpacing: '-0.01em' }}>
             {isSessionDone ? 'Session complete' : "Today's session"}
           </h2>
           <span style={{ fontSize: '14.5px', color: 'var(--fg3)' }}>
             {isSessionDone
-              ? '12 of 12 items done · nice work'
+              ? `${totalItems} of ${totalItems} items done · nice work`
               : itemsDone > 0
-              ? `${itemsDone} of 12 items done`
-              : '12 items · about 8 minutes'}
+              ? `${itemsDone} of ${totalItems} done · ${itemsLeft} to go`
+              : `${totalItems} ${totalItems === 1 ? 'item' : 'items'} · about ${minutesLeft} min`}
           </span>
         </div>
       </div>
@@ -104,14 +115,17 @@ export function SessionCard({
             display: 'flex',
             alignItems: 'center',
             gap: '12px',
-            textDecoration: dueWordsCount === 0 || isSessionDone ? 'line-through' : 'none',
-            color: dueWordsCount === 0 || isSessionDone ? 'var(--mute)' : 'var(--fg2)',
+            ...struck(reviewsFinished),
             '--i': 1
           }}
         >
           <i style={{ width: '8px', height: '8px', borderRadius: '4px', background: '#7C88FF', flexShrink: 0 }} />
           <span>
-            {dueWordsCount > 0 ? `${dueWordsCount} words due for review` : 'Reviews done for today'}
+            {dueWordsCount > 0
+              ? `${dueWordsCount} ${dueWordsCount === 1 ? 'word' : 'words'} due for review`
+              : reviewsDone > 0
+              ? 'Reviews done for today'
+              : 'No reviews due today'}
           </span>
         </li>
 
@@ -121,16 +135,17 @@ export function SessionCard({
             display: 'flex',
             alignItems: 'center',
             gap: '12px',
-            textDecoration: isSessionDone ? 'line-through' : 'none',
-            color: isSessionDone ? 'var(--mute)' : 'var(--fg2)',
+            ...struck(wordWritten),
             '--i': 2
           }}
         >
           <i style={{ width: '8px', height: '8px', borderRadius: '4px', background: '#B9C0FF', flexShrink: 0 }} />
           <span>
-            {targetWord
+            {wordWritten
+              ? 'Writing practice done'
+              : targetWord
               ? <>Write 3 sentences with <em className="serif" style={{ fontSize: '17px' }}>{targetWord}</em></>
-              : 'Save a word to practise writing with it'}
+              : 'Save a word to practice writing with it'}
           </span>
         </li>
 
@@ -140,8 +155,7 @@ export function SessionCard({
             display: 'flex',
             alignItems: 'center',
             gap: '12px',
-            textDecoration: drillsRemaining <= 0 || isSessionDone ? 'line-through' : 'none',
-            color: drillsRemaining <= 0 || isSessionDone ? 'var(--mute)' : 'var(--fg2)',
+            ...struck(drillsFinished),
             '--i': 3
           }}
         >
@@ -164,8 +178,14 @@ export function SessionCard({
 
       {/* Mini Shortcuts */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', position: 'relative', zIndex: 1 }}>
-        <Button variant="grey" size="sm" onClick={onOnlyReviews}>
-          Only reviews ({dueWordsCount})
+        <Button
+          variant={dueWordsCount > 0 ? 'grey' : 'off'}
+          size="sm"
+          onClick={onOnlyReviews}
+          disabled={dueWordsCount === 0}
+          aria-label={dueWordsCount > 0 ? `Only reviews, ${dueWordsCount} due` : 'No reviews due'}
+        >
+          {dueWordsCount > 0 ? `Only reviews (${dueWordsCount})` : 'No reviews due'}
         </Button>
         <Button variant="grey" size="sm" onClick={onOnlyDrills}>
           Only drills
@@ -221,7 +241,7 @@ export function SessionCard({
             ? `${streak}-day streak · best ${bestStreak}. See you tomorrow.`
             : todayActive
             ? `${streak}-day streak · best ${bestStreak}`
-            : `Practise today to make it a ${(streak || 0) + 1}-day streak · best ${bestStreak}`}
+            : `Practice today to make it a ${(streak || 0) + 1}-day streak · best ${bestStreak}`}
         </p>
       </div>
     </section>

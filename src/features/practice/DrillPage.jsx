@@ -15,6 +15,7 @@ import {
 } from '../../services/db';
 import { generateCraftExercise, evaluateCraftSubmission } from '../../services/ai';
 import Button from '../../ui/Button';
+import NavBar from '../../ui/NavBar';
 import { triggerHaptic } from '../../motion/haptics';
 import { showToast } from '../../ui/Toast';
 import { springs } from '../../motion/springs';
@@ -33,6 +34,7 @@ const TIER_TABS = ['T1: Spot', 'T2: Polish', 'T3: Rehab', 'T4: Craft'];
 const TIER_EYEBROWS = ['Tier 1 · Ear training', 'Tier 2 · Polish & tap-to-swap', 'Tier 3 · Mistake Vault rehab', 'Tier 4 · Original craft'];
 
 const norm = s => (s || '').toLowerCase().trim();
+const AI_SOFT_TIMEOUT_MS = 12000;
 
 /* ── Visual Breath Meter / Cadence Wave (Studio.jsx BreathMeter) ── */
 function BreathMeter({ sentence }) {
@@ -118,6 +120,7 @@ export function DrillPage({
   pillar: pillarProp = null,
   initialTier = 1,
   mistake = null,
+  backLabel = 'Practice',
   onBack = () => {}
 }) {
   const containerRef = useEdgeBack({ onPop: onBack, enabled: true });
@@ -157,6 +160,16 @@ export function DrillPage({
   const [savedToAnthology, setSavedToAnthology] = useState(false);
   const [nuanceSelection, setNuanceSelection] = useState(null);
   const [nuanceActiveChip, setNuanceActiveChip] = useState(null);
+
+  // Bring the result card (and its Next button) into view once it opens
+  const feedbackRef = useRef(null);
+  useEffect(() => {
+    if (!feedback || (!feedback.isMastered && !feedback.isConcluded)) return;
+    const t = setTimeout(() => {
+      feedbackRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }, 260);
+    return () => clearTimeout(t);
+  }, [feedback]);
 
   // Auto-clear XP delta indicator
   useEffect(() => {
@@ -331,16 +344,21 @@ export function DrillPage({
         .filter(w => Boolean(w) && w.toLowerCase() !== chosenWordObj.word.toLowerCase());
       const dictionaryWords = shuffleArray(dictPool).slice(0, 25);
 
-      const aiExercise = await generateCraftExercise(
-        pillar,
-        tier,
-        chosenWordObj.word,
-        chosenWordObj.definition || '',
-        vaultMistake,
-        mistakePatterns,
-        dictionaryWords,
-        level
-      );
+      // Don't leave the user on a spinner for the full callable timeout:
+      // past this point the local exercise bank takes over.
+      const aiExercise = await Promise.race([
+        generateCraftExercise(
+          pillar,
+          tier,
+          chosenWordObj.word,
+          chosenWordObj.definition || '',
+          vaultMistake,
+          mistakePatterns,
+          dictionaryWords,
+          level
+        ),
+        new Promise((resolve) => setTimeout(() => resolve(null), AI_SOFT_TIMEOUT_MS))
+      ]);
       if (aiExercise) {
         next = { ...aiExercise, vaultMistakeId: vaultMistake?.id || null };
       }
@@ -775,47 +793,7 @@ export function DrillPage({
         paddingBottom: '80px'
       }}
     >
-      {/* Top Header */}
-      <header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 10,
-          background: 'rgba(11, 11, 13, 0.85)',
-          backdropFilter: 'blur(22px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(22px) saturate(180%)',
-          borderBottom: '0.5px solid var(--line)',
-          height: 'var(--topH, 56px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 16px'
-        }}
-      >
-        <button
-          type="button"
-          onClick={onBack}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            color: 'var(--acc2)',
-            fontSize: '15px',
-            fontWeight: 500,
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer'
-          }}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-            <path d="M15 18l-6-6 6-6" />
-          </svg>
-          Practice
-        </button>
-
-        <span style={{ fontSize: '16px', fontWeight: 600 }}>{pillarMeta.label} drills</span>
-        <div style={{ width: '60px' }} />
-      </header>
+      <NavBar backLabel={backLabel} onBack={onBack} title={`${pillarMeta.label} drills`} />
 
       <div style={{ padding: '16px 20px 0' }}>
         {/* Tier Selector Segments (v1 unlock rules) */}
@@ -946,13 +924,12 @@ export function DrillPage({
           )}
         </div>
 
-        <AnimatePresence mode="wait">
-          <m.div
+        {/* A plain keyed element with a CSS fade-in. This used to be an
+            AnimatePresence mode="wait" swap, which could fail to finish the
+            old panel's exit and leave the next exercise never showing. */}
+          <div
             key={deckLoading ? 'loading' : `${pillar}-${selectedTier}-${currentExercise?.word || 'card'}-${loadSeqRef.current}`}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={springs.reveal}
+            className="step-enter"
             style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
           >
             {deckLoading ? (
@@ -1327,6 +1304,7 @@ export function DrillPage({
                       )}
                     </label>
                     <textarea
+                      className="inp"
                       rows={3}
                       value={userSubmission}
                       onChange={e => setUserSubmission(e.target.value)}
@@ -1355,11 +1333,12 @@ export function DrillPage({
                 <AnimatePresence>
                   {feedback && (
                     <m.div
+                      ref={feedbackRef}
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
                       transition={springs.reveal}
-                      style={{ overflow: 'hidden' }}
+                      style={{ overflow: 'hidden', scrollMarginBottom: '24px' }}
                     >
                       {feedback.isMastered || feedback.isConcluded ? (
                         <div
@@ -1426,8 +1405,7 @@ export function DrillPage({
                 </AnimatePresence>
               </>
             )}
-          </m.div>
-        </AnimatePresence>
+          </div>
       </div>
     </div>
   );

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { m, AnimatePresence } from 'framer-motion';
+import React, { useState, useRef, useEffect } from 'react';
+import { m, AnimatePresence, useMotionValue, useTransform, animate } from 'framer-motion';
+import { springs } from '../../motion/springs';
 import Button from '../../ui/Button';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
@@ -7,8 +8,15 @@ import { deletePendingWord, restorePendingWord } from '../../services/db';
 import { useData } from '../../data/DataProvider';
 import { formatWhen, expiryPhrase } from './when';
 
+const REVEAL = 96; // px the row rests open at to show the Remove button
+
 function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
-  const [dragOffset, setDragOffset] = useState(0);
+  // Motion value, not state: tracking the drag must not re-render the row
+  const x = useMotionValue(0);
+  // The red action layer only exists visually while the row is pulled, so it
+  // can't bleed around the row's rounded corners at rest.
+  const actionOpacity = useTransform(x, [-24, 0], [1, 0]);
+  const draggedRef = useRef(false);
   const isExpiring = typeof item.expiresInDays === 'number' && item.expiresInDays <= 2;
 
   // Real age/expiry from createdAt (DataProvider sets expiresInDays from it).
@@ -17,21 +25,28 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
     ? expiryPhrase(item.expiresInDays).replace(/^e/, 'E')
     : savedWhen ? `Saved ${savedWhen}` : 'Saved for later';
 
+  const settle = (to, velocity = 0) => animate(x, to, { ...springs.springBack, velocity });
+
   return (
     <div
       style={{
         position: 'relative',
         borderRadius: '16px',
         overflow: 'hidden',
-        background: '#E5484D'
+        isolation: 'isolate'
       }}
       className="srow"
     >
       {/* Background Red Delete Action */}
-      <div
+      <m.button
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
         style={{
+          opacity: actionOpacity,
           position: 'absolute',
           inset: 0,
+          width: '100%',
           background: '#E5484D',
           display: 'flex',
           justifyContent: 'flex-end',
@@ -58,23 +73,33 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
           <path d="M3 6h18m-2 0v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6m3 0V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
         </svg>
         <span>Remove</span>
-      </div>
+      </m.button>
 
       {/* Foreground Draggable Surface */}
       <m.div
         drag="x"
-        dragConstraints={{ left: -112, right: 0 }}
-        dragElastic={{ left: 0.25, right: 0.05 }}
-        onDrag={(_, info) => setDragOffset(info.offset.x)}
+        dragDirectionLock
+        dragConstraints={{ left: -REVEAL - 40, right: 0 }}
+        dragElastic={{ left: 0.35, right: 0.04 }}
+        dragMomentum={false}
+        onDragStart={() => { draggedRef.current = true; }}
         onDragEnd={(_, info) => {
-          if (info.offset.x < -140 || info.velocity.x < -600) {
+          // Reset after this gesture's click has been dispatched
+          setTimeout(() => { draggedRef.current = false; }, 0);
+          const offset = x.get();
+          const vx = info.velocity.x;
+          if (offset < -REVEAL - 30 || vx < -900) {
             triggerHaptic('medium');
             onRemove(item);
-          } else if (info.offset.x < -50) {
+          } else if (offset < -REVEAL / 2 || vx < -300) {
             triggerHaptic('light');
+            settle(-REVEAL, vx);
+          } else {
+            settle(0, vx);
           }
         }}
         style={{
+          x,
           position: 'relative',
           background: '#1B1B1E',
           borderRadius: '16px',
@@ -88,9 +113,13 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
         }}
         className="srow-fg"
         onClick={() => {
-          if (dragOffset > -10) {
-            onOpenDetails(item);
+          if (draggedRef.current) return;
+          // A tap on an open row closes it instead of navigating
+          if (x.get() < -4) {
+            settle(0);
+            return;
           }
+          onOpenDetails(item);
         }}
       >
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
@@ -101,7 +130,10 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
               fontStyle: 'italic',
               fontWeight: 400,
               color: 'var(--fg)',
-              letterSpacing: '-0.01em'
+              letterSpacing: '-0.01em',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
             }}
           >
             {item.word}
@@ -126,7 +158,7 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
           }}
           style={{ flex: 'none', height: '32px', padding: '0 12px', fontSize: '13px' }}
         >
-          Practise
+          Practice
         </Button>
       </m.div>
     </div>
@@ -141,39 +173,58 @@ export function SavedList({
   const { currentUser } = useData();
   const [removedIds, setRemovedIds] = useState(new Set());
 
-  const handleRemove = async (item) => {
+  // Optimistic: hide the row, delete in the background (the local cache drops
+  // it at once) and offer Undo straight away rather than after the server ack.
+  const handleRemove = (item) => {
     if (!currentUser?.uid) return;
     const wordKey = item.id || item.word;
+    if (removedIds.has(wordKey)) return;
 
-    // Optimistically hide
     setRemovedIds(prev => new Set(prev).add(wordKey));
     triggerHaptic('success');
 
-    try {
-      await deletePendingWord(currentUser.uid, wordKey);
-      showToast(
-        <span>Removed <em className="serif">{item.word}</em> from saved</span>,
-        'Undo',
-        async () => {
-          setRemovedIds(prev => {
-            const next = new Set(prev);
-            next.delete(wordKey);
-            return next;
-          });
-          await restorePendingWord(currentUser.uid, item);
-          triggerHaptic('light');
-        }
-      );
-    } catch (err) {
+    deletePendingWord(currentUser.uid, wordKey).catch((err) => {
       console.error('Failed to remove saved word:', err);
-      // Revert optimistic removal
       setRemovedIds(prev => {
         const next = new Set(prev);
         next.delete(wordKey);
         return next;
       });
-    }
+      showToast(<span>Couldn’t remove <em className="serif">{item.word}</em>. Try again.</span>);
+    });
+
+    showToast(
+      <span>Removed <em className="serif">{item.word}</em> from saved</span>,
+      'Undo',
+      () => {
+        setRemovedIds(prev => {
+          const next = new Set(prev);
+          next.delete(wordKey);
+          return next;
+        });
+        restorePendingWord(currentUser.uid, item)
+          .then(() => triggerHaptic('light'))
+          .catch((err) => {
+            console.error('Failed to restore saved word:', err);
+            showToast(<span>Couldn’t restore <em className="serif">{item.word}</em></span>);
+          });
+      }
+    );
   };
+
+  // Once the listener confirms a row is gone, forget it was hidden, so the
+  // same word saved again later shows up instead of staying invisible.
+  useEffect(() => {
+    if (removedIds.size === 0) return;
+    const present = new Set(savedWords.map(w => w.id || w.word));
+    const stale = [...removedIds].filter(k => !present.has(k));
+    if (stale.length === 0) return;
+    setRemovedIds(prev => {
+      const next = new Set(prev);
+      stale.forEach(k => next.delete(k));
+      return next;
+    });
+  }, [savedWords, removedIds]);
 
   const visibleList = savedWords.filter(w => !removedIds.has(w.id || w.word));
 
@@ -236,7 +287,7 @@ export function SavedList({
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0, marginBottom: -6 }}
-                transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+                transition={{ duration: 0.28, ease: [0.32, 0.72, 0, 1] }}
               >
                 <SavedRow
                   item={item}

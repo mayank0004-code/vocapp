@@ -41,15 +41,15 @@ export function BellPopover({
         <m.div
           ref={popoverRef}
           initial={{ opacity: 0, scale: 0.6, y: -6 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.6, y: -6 }}
-          transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+          animate={{ opacity: 1, scale: 1, y: 0, transition: { type: 'spring', stiffness: 420, damping: 30 } }}
+          exit={{ opacity: 0, scale: 0.8, y: -4, transition: { duration: 0.16, ease: [0.32, 0.72, 0, 1] } }}
           className="popover open"
           style={{
             position: 'absolute',
-            right: '62px',
-            top: 'calc(var(--sb, 44px) + 54px)',
+            right: 'calc(var(--gutter, 20px) + 44px)',
+            top: 'calc(100% + 2px)',
             width: '272px',
+            maxWidth: 'calc(100vw - 32px)',
             zIndex: 60,
             background: 'rgba(40, 40, 44, 0.94)',
             WebkitBackdropFilter: 'blur(24px) saturate(180%)',
@@ -75,7 +75,7 @@ export function BellPopover({
                 {expiringWord.expiresInDays > 0
                   ? `will be removed in ${expiringWord.expiresInDays} ${expiringWord.expiresInDays === 1 ? 'day' : 'days'}`
                   : 'will be removed today'}{' '}
-                unless you practise it.
+                unless you practice it.
                 {expiringCount > 1 && (
                   <span style={{ display: 'block', marginTop: '6px', fontSize: '13px', color: 'var(--mute)' }}>
                     {expiringCount - 1} more saved {expiringCount - 1 === 1 ? 'word expires' : 'words expire'} within 2 days.
@@ -104,7 +104,7 @@ export function BellPopover({
                     onPractice(expiringWord);
                   }}
                 >
-                  Practise now
+                  Practice now
                 </Button>
                 <Button variant="ghost" size="sm" onClick={onClose}>
                   Later

@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
+import { useAnySheetOpen } from '../ui/sheetState';
 import { LazyMotion, domMax } from 'framer-motion';
-import { DataProvider } from '../data/DataProvider';
+import { DataProvider, FreezeData } from '../data/DataProvider';
 import NavStackProvider, { useNav, NavPagesLayer } from './NavStack';
 import TabBar, { TABS } from './TabBar';
 import TodayScreen from '../features/today/TodayScreen';
 import WordsScreen from '../features/words/WordsScreen';
 import PracticeHub from '../features/practice/PracticeHub';
 import ProgressScreen from '../features/progress/ProgressScreen';
-import SettingsPage from '../features/settings/SettingsPage';
+import { SettingsPage, SessionOverlay, preloadPages, reloadForNewVersion } from '../features/lazyPages';
+import PageErrorBoundary from './PageErrorBoundary';
 import { ToastContainer } from '../ui/Toast';
-import SessionOverlay from '../features/session/SessionOverlay';
 import { useLayout } from '../motion/useLayout';
 import '../styles/tokens.css';
 import '../styles/base.css';
@@ -18,7 +19,23 @@ function ShellContent({ currentUser, logout }) {
   const [activeTab, setActiveTab] = useState(0); // 0: Today, 1: Practice, 2: Words, 3: Progress
   const [sessionConfig, setSessionConfig] = useState({ isOpen: false, mode: 'full', payload: {} });
   const { isTabBarHidden, hasPushed, push } = useNav();
+  const anySheetOpen = useAnySheetOpen();
   const { isLaptop } = useLayout();
+
+  // The session overlay is loaded on first use, then stays mounted.
+  const [sessionEverOpened, setSessionEverOpened] = useState(false);
+  // Bumped per open so a session that crashed starts clean next time
+  const [sessionKey, setSessionKey] = useState(0);
+  React.useEffect(() => { preloadPages(); }, []);
+
+  // Vite reports chunks that vanished in a deploy; reload once to recover.
+  React.useEffect(() => {
+    const onPreloadError = (e) => {
+      if (reloadForNewVersion()) e.preventDefault();
+    };
+    window.addEventListener('vite:preloadError', onPreloadError);
+    return () => window.removeEventListener('vite:preloadError', onPreloadError);
+  }, []);
 
   const handleStartSession = (mode = 'full', payload = {}) => {
     // Drills live in the Practice tab (classic Studio engine), not in a session.
@@ -26,6 +43,8 @@ function ShellContent({ currentUser, logout }) {
       setActiveTab(1);
       return;
     }
+    setSessionEverOpened(true);
+    setSessionKey(k => k + 1);
     setSessionConfig({ isOpen: true, mode, payload });
   };
 
@@ -206,9 +225,15 @@ function ShellContent({ currentUser, logout }) {
           top: 0,
           bottom: 0,
           right: 0,
-          transform: hasPushed ? 'scale(0.96) translate3d(-20px, 0, 0)' : 'none',
-          opacity: hasPushed ? 0.6 : 1,
-          transition: 'transform 0.4s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.3s ease',
+          // Pushed-back look while a page is open. `--swipe` (0..1) is set by
+          // the edge-swipe gesture to scrub this layer back to rest; the
+          // gesture never writes transform/opacity itself, so clearing
+          // `--swipe` always lands on exactly the state chosen here.
+          transform: hasPushed
+            ? 'scale(calc(1 - 0.04 * (1 - var(--swipe, 0)))) translate3d(calc(-20px * (1 - var(--swipe, 0))), 0, 0)'
+            : 'none',
+          opacity: hasPushed ? 'calc(1 - 0.4 * (1 - var(--swipe, 0)))' : 1,
+          transition: 'transform 0.4s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.3s ease',
           pointerEvents: hasPushed ? 'none' : 'auto'
         }}
       >
@@ -218,12 +243,14 @@ function ShellContent({ currentUser, logout }) {
           inert={activeTab !== 0 ? true : undefined}
           aria-hidden={activeTab !== 0}
         >
-          <TodayScreen
-            isActive={activeTab === 0}
-            onSwitchTab={setActiveTab}
-            onStartSession={handleStartSession}
-            onSignOut={logout}
-          />
+          <FreezeData active={activeTab === 0}>
+            <TodayScreen
+              isActive={activeTab === 0}
+              onSwitchTab={setActiveTab}
+              onStartSession={handleStartSession}
+              onSignOut={logout}
+            />
+          </FreezeData>
         </div>
 
         {/* Tab 1: Practice */}
@@ -232,10 +259,12 @@ function ShellContent({ currentUser, logout }) {
           inert={activeTab !== 1 ? true : undefined}
           aria-hidden={activeTab !== 1}
         >
-          <PracticeHub
-            isActive={activeTab === 1}
-            onSwitchTab={setActiveTab}
-          />
+          <FreezeData active={activeTab === 1}>
+            <PracticeHub
+              isActive={activeTab === 1}
+              onSwitchTab={setActiveTab}
+            />
+          </FreezeData>
         </div>
 
         {/* Tab 2: Words */}
@@ -244,10 +273,12 @@ function ShellContent({ currentUser, logout }) {
           inert={activeTab !== 2 ? true : undefined}
           aria-hidden={activeTab !== 2}
         >
-          <WordsScreen
-            isActive={activeTab === 2}
-            onStartSession={handleStartSession}
-          />
+          <FreezeData active={activeTab === 2}>
+            <WordsScreen
+              isActive={activeTab === 2}
+              onStartSession={handleStartSession}
+            />
+          </FreezeData>
         </div>
 
         {/* Tab 3: Progress */}
@@ -256,10 +287,12 @@ function ShellContent({ currentUser, logout }) {
           inert={activeTab !== 3 ? true : undefined}
           aria-hidden={activeTab !== 3}
         >
-          <ProgressScreen
-            isActive={activeTab === 3}
-            onSwitchTab={setActiveTab}
-          />
+          <FreezeData active={activeTab === 3}>
+            <ProgressScreen
+              isActive={activeTab === 3}
+              onSwitchTab={setActiveTab}
+            />
+          </FreezeData>
         </div>
       </div>
 
@@ -268,7 +301,7 @@ function ShellContent({ currentUser, logout }) {
         <TabBar
           activeTab={activeTab}
           onTabChange={setActiveTab}
-          isHidden={isTabBarHidden}
+          isHidden={isTabBarHidden || anySheetOpen}
         />
       )}
 
@@ -288,17 +321,23 @@ function ShellContent({ currentUser, logout }) {
       </div>
 
       {/* Fullscreen Session Overlay */}
-      <SessionOverlay
-        isOpen={sessionConfig.isOpen}
-        mode={sessionConfig.mode}
-        targetWordData={sessionConfig.payload?.wordData || null}
-        weakWords={sessionConfig.payload?.weak || []}
-        onClose={handleCloseSession}
-        onGoToWords={() => {
-          handleCloseSession();
-          setActiveTab(2);
-        }}
-      />
+      {sessionEverOpened && (
+        <PageErrorBoundary key={sessionKey} overlay onBack={handleCloseSession}>
+        <React.Suspense fallback={null}>
+        <SessionOverlay
+          isOpen={sessionConfig.isOpen}
+          mode={sessionConfig.mode}
+          targetWordData={sessionConfig.payload?.wordData || null}
+          weakWords={sessionConfig.payload?.weak || []}
+          onClose={handleCloseSession}
+          onGoToWords={() => {
+            handleCloseSession();
+            setActiveTab(2);
+          }}
+        />
+        </React.Suspense>
+        </PageErrorBoundary>
+      )}
     </div>
   );
 }

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, lazy, Suspense } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
-import { auth, provider } from './firebase';
+import { auth, provider, clearLocalData } from './firebase';
 import Login from './pages/Login';
-import Dashboard from './pages/Dashboard';
-import AppShell from './app/AppShell';
+// Only the interface in use is downloaded and parsed.
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const AppShell = lazy(() => import('./app/AppShell'));
 
 function App() {
   const [currentUser, setCurrentUser] = useState(null);
@@ -32,7 +33,11 @@ function App() {
   }, []);
 
   const login = () => signInWithPopup(auth, provider);
-  const logout = () => signOut(auth);
+  const logout = async () => {
+    await signOut(auth);
+    await clearLocalData();
+    window.location.reload();
+  };
 
   if (loading) return null;
 
@@ -40,10 +45,14 @@ function App() {
     return <Login login={login} />;
   }
 
-  return uiVersion === 'v2' ? (
-    <AppShell currentUser={currentUser} logout={logout} />
-  ) : (
-    <Dashboard currentUser={currentUser} logout={logout} />
+  return (
+    <Suspense fallback={null}>
+      {uiVersion === 'v2' ? (
+        <AppShell currentUser={currentUser} logout={logout} />
+      ) : (
+        <Dashboard currentUser={currentUser} logout={logout} />
+      )}
+    </Suspense>
   );
 }
 

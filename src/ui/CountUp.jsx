@@ -1,9 +1,12 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
+
+const format = (n, prefix, suffix) => `${prefix}${n.toLocaleString('en-GB')}${suffix}`;
 
 /**
  * High-performance direct-DOM tabular numeric counter.
- * Interpolates from start (default 0) to value using Apple ease-out cubic
- * directly via ref.textContent, bypassing React component re-renders completely.
+ * Counts from `start` each time it becomes enabled (tab activation), and from
+ * the number currently shown when the value changes, writing ref.textContent
+ * directly so no React re-render happens per frame.
  */
 export function CountUp({
   value = 0,
@@ -16,40 +19,48 @@ export function CountUp({
   style = {}
 }) {
   const ref = useRef(null);
+  const shownRef = useRef(enabled ? Number(start) || 0 : Number(value) || 0);
+  const wasEnabledRef = useRef(false);
+
+  // Text is owned by this component, not by React children, so React never
+  // fights the animation over the same text node.
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.textContent = format(shownRef.current, prefix, suffix);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
 
     const targetNum = Number(value) || 0;
+    const justEnabled = enabled && !wasEnabledRef.current;
+    wasEnabledRef.current = enabled;
+    const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    if (!enabled || (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
-      el.textContent = `${prefix}${targetNum.toLocaleString('en-GB')}${suffix}`;
+    if (!enabled || reduced) {
+      shownRef.current = targetNum;
+      el.textContent = format(targetNum, prefix, suffix);
+      return;
+    }
+
+    const fromNum = justEnabled ? Number(start) || 0 : shownRef.current;
+    if (fromNum === targetNum) {
+      shownRef.current = targetNum;
+      el.textContent = format(targetNum, prefix, suffix);
       return;
     }
 
     let startTimestamp = null;
     let animId = null;
-    const fromNum = Number(start) || 0;
-
-    if (fromNum === targetNum) {
-      el.textContent = `${prefix}${targetNum.toLocaleString('en-GB')}${suffix}`;
-      return;
-    }
-
     const step = (timestamp) => {
       if (!startTimestamp) startTimestamp = timestamp;
-      const elapsed = timestamp - startTimestamp;
-      const progress = Math.min(elapsed / duration, 1);
+      const progress = Math.min((timestamp - startTimestamp) / duration, 1);
       const ease = 1 - Math.pow(1 - progress, 3);
       const current = Math.round(fromNum + (targetNum - fromNum) * ease);
-      el.textContent = `${prefix}${current.toLocaleString('en-GB')}${suffix}`;
-
-      if (progress < 1) {
-        animId = requestAnimationFrame(step);
-      } else {
-        el.textContent = `${prefix}${targetNum.toLocaleString('en-GB')}${suffix}`;
-      }
+      shownRef.current = current;
+      el.textContent = format(current, prefix, suffix);
+      if (progress < 1) animId = requestAnimationFrame(step);
     };
 
     animId = requestAnimationFrame(step);
@@ -58,11 +69,7 @@ export function CountUp({
     };
   }, [value, start, duration, enabled, prefix, suffix]);
 
-  return (
-    <span ref={ref} className={className} style={{ font: 'inherit', color: 'inherit', ...style }}>
-      {prefix}{enabled ? start : value}{suffix}
-    </span>
-  );
+  return <span ref={ref} className={className} style={{ font: 'inherit', color: 'inherit', ...style }} />;
 }
 
 export default CountUp;

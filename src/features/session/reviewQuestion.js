@@ -14,7 +14,7 @@ function getWordHash(str = '') {
   return Math.abs(hash);
 }
 
-export function buildLocalQuestion(wordObj) {
+export function buildLocalQuestion(wordObj, forcedDirection = null) {
   if (!wordObj || !wordObj.word) return null;
 
   const sentences = [
@@ -28,11 +28,13 @@ export function buildLocalQuestion(wordObj) {
   const hash = getWordHash(cleanWord);
   const hasPolysemy = !!(wordObj.contextMeaning && wordObj.contextMeaning.toLowerCase() !== (wordObj.definition || '').toLowerCase());
   const isSecondary = hasPolysemy && (hash % 2 === 0);
+  const direction = forcedDirection || (Math.random() < 0.5 ? 'reverse' : 'standard');
 
   return {
     type: 'flashcard',
+    direction,
     domain: 'local',
-    domainName: 'Active Recall',
+    domainName: direction === 'reverse' ? 'Word to Meaning' : 'Active Recall',
     word: wordObj.word,
     definition: (isSecondary ? wordObj.contextMeaning : wordObj.definition) || wordObj.definition || 'Review definition in dictionary.',
     relatesTo: wordObj.vibeCheck || (sentences[0] ? `Real-world context: "${sentences[0]}"` : `Common in everyday speech and thoughtful writing.`),

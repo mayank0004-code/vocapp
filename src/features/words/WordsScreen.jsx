@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useTopBarScroll } from '../../motion/useTopBarScroll';
 import { useWords, useData } from '../../data/DataProvider';
 import { useNav } from '../../app/NavStack';
 import WordRow from './WordRow';
@@ -22,6 +23,19 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
   const [selectedWordState, setSelectedWordState] = useState(null);
+  const handleTopBarScroll = useTopBarScroll();
+  const tabsAnchorRef = useRef(null);
+
+  // Switching tabs while scrolled deep into a long list would leave the
+  // (shorter) new list out of view: bring the tab strip back to the top.
+  const handleTabChange = (idx) => {
+    setActiveTab(idx);
+    const anchor = tabsAnchorRef.current;
+    const scroller = anchor?.closest('.scroller');
+    if (!anchor || !scroller) return;
+    const stickAt = anchor.offsetTop - (isLaptop ? 0 : scroller.querySelector('.topbar-fade')?.offsetHeight || 0);
+    if (scroller.scrollTop > stickAt) scroller.scrollTo({ top: stickAt, behavior: 'smooth' });
+  };
 
   const query = searchQuery.trim().toLowerCase();
 
@@ -109,30 +123,40 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
         id: `word-${word.word}`,
         title: word.word,
         component: WordDetailPage,
-        props: { word },
+        props: {
+          word,
+          backLabel: 'Words',
+          onPractice: (w) => onStartSession('practice-word', { wordData: w })
+        },
         hideTab: false
       });
     }
   };
 
-  const renderListPanel = (isPanel = false) => (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+  // minHeight, not height: with a fixed height a long list makes flexbox
+  // shrink the header and the due banner (which clips) down to nothing.
+  const renderListPanel = () => (
+    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
+      {/* Fading top bar (driven by --tp, no re-render on scroll) */}
+      <div className="topbar-fade" style={{ height: 'var(--topH)' }}>
+        <span>Words</span>
+      </div>
+
       {/* Top Header */}
       <header
         style={{
-          padding: isPanel ? '24px 20px 4px' : 'calc(var(--sb) + 14px) 20px 4px',
+          padding: '8px 20px 4px',
           display: 'flex',
-          flexDirection: 'column',
-          gap: '2px'
+          flexDirection: 'column'
         }}
       >
-        <small style={{ fontSize: '13px', color: 'var(--mute)', fontWeight: 500 }}>
-          {allWords.length} words
+        <small style={{ fontSize: '13px', color: 'var(--mute)', fontWeight: 500, display: 'block', marginBottom: '2px' }}>
+          {allWords.length} {allWords.length === 1 ? 'word' : 'words'}
         </small>
         <h1
           style={{
             margin: 0,
-            fontSize: isLaptop ? '36px' : '34px',
+            fontSize: isLaptop ? '40px' : '34px',
             fontWeight: 700,
             letterSpacing: '-0.03em',
             lineHeight: 1.08
@@ -212,7 +236,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
 
       {/* Due Banner Shortcut with Shimmer Highlight */}
       {dueWords.length > 0 && (
-        <div style={{ margin: '12px 16px 0', borderRadius: '12px', overflow: 'hidden' }} className="shimmer-sweep">
+        <div style={{ margin: '12px 16px 0', borderRadius: '12px', overflow: 'hidden', flexShrink: 0 }} className="shimmer-sweep">
           <Button
             variant="pri"
             size="sm"
@@ -224,17 +248,18 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
       )}
 
       {/* 4 Swipeable Segmented Tabs */}
-      <div style={{ marginTop: '12px', flex: 1, display: 'flex', flexDirection: 'column' }}>
+      <div ref={tabsAnchorRef} style={{ marginTop: '12px', flex: 1, display: 'flex', flexDirection: 'column' }}>
         <SwipeTabs
           tabs={tabSets.map(t => ({ id: t.id, label: t.label, count: t.count }))}
           activeIndex={activeTab}
-          onChange={setActiveTab}
+          onChange={handleTabChange}
+          stickyTop="var(--topH)"
         >
           {tabSets.map((tab) => (
             <div key={tab.id} style={{ padding: '14px 16px 8px' }}>
               {tab.list.length > 0 ? (
                 <div
-                  key={`list-${tab.id}-${activationKey}`}
+                  key={`list-${tab.id}`}
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -304,6 +329,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
         {/* Left Column (420px): List, Search, Tabs */}
         <div
           className="scroller"
+          onScroll={handleTopBarScroll}
           style={{
             width: '420px',
             flexShrink: 0,
@@ -313,7 +339,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
             overflowY: 'auto'
           }}
         >
-          {renderListPanel(true)}
+          {renderListPanel()}
         </div>
 
         {/* Right Column: Inline WordDetailPage */}
@@ -328,8 +354,12 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
           }}
         >
           {activeSelectedWord ? (
-            <div key={`detail-${activeSelectedWord.word}-${activationKey}`} className="card-cascade" style={{ height: '100%' }}>
-              <WordDetailPage word={activeSelectedWord} isInline={true} />
+            <div key={`detail-${activeSelectedWord.word}`} className="card-cascade" style={{ height: '100%' }}>
+              <WordDetailPage
+                word={activeSelectedWord}
+                isInline={true}
+                onPractice={(w) => onStartSession('practice-word', { wordData: w })}
+              />
             </div>
           ) : (
             <div
@@ -352,6 +382,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
   return (
     <div
       className="scroller"
+      onScroll={handleTopBarScroll}
       style={{
         background: 'var(--bg)',
         color: 'var(--fg)',
@@ -360,7 +391,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
         margin: '0 auto'
       }}
     >
-      {renderListPanel(false)}
+      {renderListPanel()}
     </div>
   );
 }

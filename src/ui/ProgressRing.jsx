@@ -19,23 +19,27 @@ export function ProgressRing({
   // Target offset for completed proportion
   const targetOffset = circumference * (1 - (progress > 0 ? progress : 0.025));
 
-  // State to animate stroke from 0% on initial mount / tab activation
+  // Draw from empty on mount and on each tab activation; after that, value
+  // changes animate from where the ring already is instead of restarting.
   const [strokeOffset, setStrokeOffset] = useState(animate ? circumference : targetOffset);
+  const [drawnKey, setDrawnKey] = useState(null);
 
   useEffect(() => {
     if (!animate) {
       setStrokeOffset(targetOffset);
       return;
     }
-
-    // Momentarily start from 0 progress (full circumference) then draw
+    if (drawnKey === activationKey) {
+      setStrokeOffset(targetOffset);
+      return;
+    }
     setStrokeOffset(circumference);
     const timer = setTimeout(() => {
       setStrokeOffset(targetOffset);
+      setDrawnKey(activationKey);
     }, 40);
-
     return () => clearTimeout(timer);
-  }, [current, total, animate, activationKey, targetOffset, circumference]);
+  }, [animate, activationKey, targetOffset, circumference, drawnKey]);
 
   return (
     <div
@@ -77,7 +81,7 @@ export function ProgressRing({
           strokeDasharray={circumference}
           strokeDashoffset={strokeOffset}
           style={{
-            transition: 'stroke-dashoffset 0.85s cubic-bezier(0.16, 1, 0.3, 1)'
+            transition: 'stroke-dashoffset 0.85s cubic-bezier(0.32, 0.72, 0, 1)'
           }}
         />
       </svg>

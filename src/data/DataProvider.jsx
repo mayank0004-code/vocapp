@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useMemo, useRef } from 'react';
 import {
   listenToAllWords,
   listenToPendingWords,
@@ -155,22 +155,35 @@ export function DataProvider({ currentUser, children }) {
     const totalCraftSolved = (craft.grammar?.solved || 0) + (craft.flow?.solved || 0) + (craft.context?.solved || 0) + (craft.punctuation?.solved || 0);
     const craftLevelInfo = calcCraftLevel(totalCraftXp, combinedTiers);
 
-    // Daily 0/12 session plan strictly for today's date
+    // Today's plan, built from what is actually on the user's plate:
+    // every review due today, 3 sentences for a saved word (if there is one),
+    // and the daily tune-up drills. Nothing here is a fixed number.
+    const DRILL_GOAL = 2;
     const nowDate = new Date();
     const todayStr = nowDate.getFullYear() + '-' + String(nowDate.getMonth() + 1).padStart(2, '0') + '-' + String(nowDate.getDate()).padStart(2, '0');
     const isToday = stats.today?.date === todayStr;
     const reviewsDone = isToday ? (stats.today.reviewsDone || 0) : 0;
     const drillsDone = isToday ? (stats.today.drillsDone || 0) : 0;
     const wordWritten = isToday ? !!stats.today.wordWritten : false;
-    const itemsDone = Math.min(12, reviewsDone + drillsDone + (wordWritten ? 3 : 0));
+
+    const reviewsLeft = dueWords.length;
+    const writingPlanned = wordWritten || savedWords.length > 0;
+    const drillsCounted = Math.min(drillsDone, DRILL_GOAL);
+    const totalItems = reviewsDone + reviewsLeft + (writingPlanned ? 3 : 0) + DRILL_GOAL;
+    const itemsDone = reviewsDone + (wordWritten ? 3 : 0) + drillsCounted;
 
     const todayPlan = {
       date: todayStr,
-      reviewsDueCount: dueWords.length,
+      reviewsDueCount: reviewsLeft,
       reviewsDone,
       drillsDone,
+      drillGoal: DRILL_GOAL,
+      drillsRemaining: DRILL_GOAL - drillsCounted,
       wordWritten,
-      itemsDone
+      writingPlanned,
+      itemsDone,
+      totalItems,
+      isComplete: itemsDone >= totalItems
     };
 
     return {
@@ -213,6 +226,22 @@ export function DataProvider({ currentUser, children }) {
 
   return (
     <DataContext.Provider value={contextValue}>
+      {children}
+    </DataContext.Provider>
+  );
+}
+
+/**
+ * Holds the data context still for a subtree while `active` is false, so a
+ * hidden tab doesn't re-render on every Firestore update. It catches up with
+ * the latest data the moment it becomes active again.
+ */
+export function FreezeData({ active, children }) {
+  const live = useContext(DataContext);
+  const frozenRef = useRef(live);
+  if (active) frozenRef.current = live;
+  return (
+    <DataContext.Provider value={active ? live : frozenRef.current}>
       {children}
     </DataContext.Provider>
   );

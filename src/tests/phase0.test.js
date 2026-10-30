@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { calcCraftLevel } from '../services/db';
+import { buildLocalQuestion, maskTargetWord } from '../features/session/reviewQuestion';
 
 /* ── SRS Interval Calculation Helper ─────────────────────── */
 function getNextInterval(currentInterval, isCorrect) {
@@ -205,6 +206,51 @@ describe('Phase 0 Safety Harness: Core Business Logic', () => {
       const res = validateWritingDraft('Why is this old bridge still standing today?', 'bridge', true);
       expect(res.valid).toBe(true);
       expect(res.error).toBeNull();
+    });
+  });
+
+  describe('Review Flashcard Dual-Branch Generation (Meaning->Word & Word->Meaning)', () => {
+    const sampleWord = {
+      word: 'ephemeral',
+      definition: 'Lasting for a very short time.',
+      example: 'The ephemeral beauty of cherry blossoms captivates everyone.',
+      collocations: ['ephemeral beauty', 'ephemeral pleasure']
+    };
+
+    it('generates standard direction when forced', () => {
+      const q = buildLocalQuestion(sampleWord, 'standard');
+      expect(q.direction).toBe('standard');
+      expect(q.domainName).toBe('Active Recall');
+      expect(q.type).toBe('flashcard');
+      expect(q.word).toBe('ephemeral');
+    });
+
+    it('generates reverse direction when forced', () => {
+      const q = buildLocalQuestion(sampleWord, 'reverse');
+      expect(q.direction).toBe('reverse');
+      expect(q.domainName).toBe('Word to Meaning');
+      expect(q.type).toBe('flashcard');
+      expect(q.word).toBe('ephemeral');
+    });
+
+    it('exhibits ~50:50 distribution over 200 question generations', () => {
+      let reverseCount = 0;
+      let standardCount = 0;
+      for (let i = 0; i < 200; i++) {
+        const q = buildLocalQuestion(sampleWord);
+        if (q.direction === 'reverse') reverseCount++;
+        else if (q.direction === 'standard') standardCount++;
+      }
+      expect(reverseCount + standardCount).toBe(200);
+      // Over 200 trials with p=0.5, count is practically guaranteed to fall within 65-135
+      expect(reverseCount).toBeGreaterThanOrEqual(65);
+      expect(reverseCount).toBeLessThanOrEqual(135);
+    });
+
+    it('correctly masks the target word for reverse flashcard context hints', () => {
+      const masked = maskTargetWord(sampleWord.example, sampleWord.word);
+      expect(masked).not.toContain('ephemeral');
+      expect(masked).toContain('[the word]');
     });
   });
 });

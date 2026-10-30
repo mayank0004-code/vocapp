@@ -48,7 +48,7 @@ export function Button({
   return (
     <m.button
       whileTap={!disabled ? { scale: 0.965 } : undefined}
-      transition={{ duration: 0.14, ease: [0.2, 0.8, 0.2, 1] }}
+      transition={{ duration: 0.14, ease: [0.32, 0.72, 0, 1] }}
       disabled={disabled}
       onClick={onClick}
       style={{

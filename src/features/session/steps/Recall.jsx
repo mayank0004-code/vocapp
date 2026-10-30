@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { m } from 'framer-motion';
+import { m, useMotionValue, useTransform, animate } from 'framer-motion';
+import { springs } from '../../../motion/springs';
 import Button from '../../../ui/Button';
 import { triggerHaptic } from '../../../motion/haptics';
 import { maskTargetWord } from '../reviewQuestion';
@@ -14,7 +15,13 @@ export function Recall({
 }) {
   const [isFlipped, setIsFlipped] = useState(false);
   const [showHint, setShowHint] = useState(false);
-  const [dragX, setDragX] = useState(0);
+  // Motion values move the card without re-rendering on every drag frame
+  const dragX = useMotionValue(0);
+  const cardRotate = useTransform(dragX, v => v / 18);
+  const missOpacity = useTransform(dragX, [-80, 0], [1, 0]);
+  const gotOpacity = useTransform(dragX, [0, 80], [0, 1]);
+  const didDragRef = useRef(false);
+  const thrownRef = useRef(false);
   const [isCommitted, setIsCommitted] = useState(false);
   const [feedback, setFeedback] = useState(null); // { isCorrect, message }
   const [speaking, setSpeaking] = useState(false);
@@ -23,6 +30,7 @@ export function Recall({
 
   const headword = wordData?.word || '';
   const q = question || {};
+  const isReverse = q?.direction === 'reverse';
   const mask = (text, fallback) => maskTargetWord(text, headword, fallback);
   const pos = wordData?.partOfSpeech || wordData?.pos || '';
   // Mirrors updateWordSRS in services/db.js exactly
@@ -61,23 +69,47 @@ export function Recall({
     triggerHaptic('light');
   };
 
-  const handleCommit = (isCorrect, isSwipe = false) => {
+  const handleCommit = (isCorrect, isSwipe = false, velocity = 0) => {
     if (isCommitted || !isFlipped) return;
     setIsCommitted(true);
     triggerHaptic(isCorrect ? 'success' : 'error');
     onGrade(isCorrect);
 
     if (isSwipe) {
-      advance();
+      thrownRef.current = true;
+      // Throw the card off in the direction it was swiped, continuing at the
+      // finger's speed, and only then bring in the next card. (Previously the
+      // card sprang back to the centre while the screen was changing.)
+      const distance = (typeof window !== 'undefined' ? window.innerWidth : 400) + 120;
+      animate(dragX, isCorrect ? distance : -distance, {
+        ...springs.thrown,
+        velocity,
+        restDelta: 2,
+        restSpeed: 20,
+        onComplete: advance
+      });
+      // Never wait on the animation to move on
+      advanceTimeoutRef.current = setTimeout(advance, 450);
+      return;
+    }
+    if (isCorrect) {
+      // Same exit as a right swipe: the card leaves to the right
+      thrownRef.current = true;
+      const distance = (typeof window !== 'undefined' ? window.innerWidth : 400) + 120;
+      animate(dragX, distance, {
+        ...springs.thrown,
+        velocity: 1400,
+        restDelta: 2,
+        restSpeed: 20,
+        onComplete: advance
+      });
+      advanceTimeoutRef.current = setTimeout(advance, 450);
       return;
     }
     setFeedback({
       isCorrect,
-      message: isCorrect ? 'Excellent active recall!' : `The target word was: ${headword}.`
+      message: `The target word was: ${headword}.`
     });
-    if (isCorrect) {
-      advanceTimeoutRef.current = setTimeout(advance, 350);
-    }
   };
 
   // Keyboard: Space flips, 1 = forgot, 2 = got it, Enter/Space = next after feedback
@@ -108,9 +140,6 @@ export function Recall({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isFlipped, isCommitted, feedback]);
 
-  // Stamp opacities based on dragX
-  const missOpacity = Math.min(1, Math.max(0, -dragX / 80));
-  const gotOpacity = Math.min(1, Math.max(0, dragX / 80));
 
   return (
     <div
@@ -118,7 +147,7 @@ export function Recall({
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
-        height: '100%',
+        flex: '1 0 auto',
         maxWidth: '460px',
         margin: '0 auto',
         padding: '12px 16px 20px',
@@ -149,36 +178,46 @@ export function Recall({
           flex: 1,
           minHeight: '380px',
           perspective: '1200px',
-          cursor: 'grab'
+          cursor: isFlipped && !isCommitted ? 'grab' : 'pointer'
         }}
       >
         <m.div
-          drag="x"
-          dragConstraints={{ left: 0, right: 0 }}
-          dragElastic={0.8}
-          onDrag={(_, info) => setDragX(info.offset.x)}
+          // Grading by swipe only makes sense once the answer is showing;
+          // before that a tap flips the card.
+          drag={isFlipped && !isCommitted ? 'x' : false}
+          dragMomentum={false}
+          onDragStart={() => { didDragRef.current = true; }}
           onDragEnd={(_, info) => {
-            setDragX(0);
+            setTimeout(() => { didDragRef.current = false; }, 0);
+            const vx = info.velocity.x;
+            const settleBack = () => animate(dragX, 0, { ...springs.springBack, velocity: vx });
             if (!isFlipped) {
               if (Math.abs(info.offset.x) < 10) handleFlip();
+              settleBack();
               return;
             }
-            if (isCommitted) return;
-            if (info.offset.x < -100 || info.velocity.x < -400) {
-              handleCommit(false, true);
-            } else if (info.offset.x > 100 || info.velocity.x > 400) {
-              handleCommit(true, true);
+            if (isCommitted) {
+              // Already graded: a thrown card keeps flying, otherwise ease back
+              if (!thrownRef.current) settleBack();
+              return;
+            }
+            if (info.offset.x < -100 || vx < -400) {
+              handleCommit(false, true, vx);
+            } else if (info.offset.x > 100 || vx > 400) {
+              handleCommit(true, true, vx);
+            } else {
+              settleBack();
             }
           }}
           onClick={() => {
-            if (Math.abs(dragX) < 8) handleFlip();
+            if (!didDragRef.current) handleFlip();
           }}
           style={{
             position: 'absolute',
             inset: 0,
             borderRadius: '28px',
             transformStyle: 'preserve-3d',
-            rotate: dragX / 18,
+            rotate: cardRotate,
             x: dragX,
             boxShadow: '0 20px 50px rgba(0, 0, 0, 0.45)'
           }}
@@ -191,7 +230,7 @@ export function Recall({
               inset: 0,
               borderRadius: '28px',
               transformStyle: 'preserve-3d',
-              transition: 'transform 0.55s cubic-bezier(0.2, 0.8, 0.2, 1)',
+              transition: 'transform 0.55s cubic-bezier(0.32, 0.72, 0, 1)',
               transform: isFlipped ? 'rotateY(180deg)' : 'rotateY(0deg)'
             }}
             className="fc-in"
@@ -215,30 +254,46 @@ export function Recall({
               className="face front"
             >
               <span style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--acc2)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Which word means…
+                {isReverse ? 'What does this word mean?' : 'Which word means…'}
               </span>
 
-              <div
-                style={{
-                  fontSize: '22px',
-                  fontWeight: 500,
-                  lineHeight: 1.4,
-                  color: 'var(--fg)',
-                  textWrap: 'pretty'
-                }}
-                className="q"
-              >
-                “{mask(q.question || q.definition || wordData?.definition || '', 'Review this concept in your dictionary')}”
-              </div>
+              {isReverse ? (
+                <div>
+                  <h3 className="serif" style={{ margin: '4px 0 6px', fontSize: '38px', fontWeight: 500, color: 'var(--fg)', lineHeight: 1.1 }}>
+                    {headword}
+                  </h3>
+                  {pos && (
+                    <span style={{ fontSize: '14px', color: 'var(--fg3)', textTransform: 'lowercase', display: 'block', marginBottom: '8px' }}>
+                      {pos}
+                    </span>
+                  )}
+                  <p style={{ fontSize: '14px', color: 'var(--fg2)', lineHeight: 1.45, margin: 0 }}>
+                    Recall the definition, usage context, and collocations before flipping.
+                  </p>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    fontSize: '22px',
+                    fontWeight: 500,
+                    lineHeight: 1.4,
+                    color: 'var(--fg)',
+                    textWrap: 'pretty'
+                  }}
+                  className="q"
+                >
+                  “{mask(q.question || q.definition || wordData?.definition || '', 'Review this concept in your dictionary')}”
+                </div>
+              )}
 
-              {q.relatesTo && (
+              {!isReverse && q.relatesTo && (
               <div style={{ padding: '10px 12px', borderRadius: '12px', background: 'rgba(0, 0, 0, 0.25)', border: '1px solid var(--line)' }}>
                 <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--acc2)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '3px' }}>Relates to</div>
                 <div style={{ fontSize: '14px', color: 'var(--fg2)', lineHeight: 1.45 }}>{mask(q.relatesTo)}</div>
               </div>
               )}
 
-              {q.memoryTrigger && (
+              {!isReverse && q.memoryTrigger && (
               <div style={{ padding: '10px 12px', borderRadius: '12px', background: 'rgba(0, 0, 0, 0.25)', border: '1px solid var(--line)' }}>
                 <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--warn)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '3px' }}>Memory anchor</div>
                 <div style={{ fontSize: '14px', color: 'var(--fg2)', lineHeight: 1.45 }}>{mask(q.memoryTrigger)}</div>
@@ -272,7 +327,9 @@ export function Recall({
                     <circle cx="12" cy="12" r="10" />
                     <path d="M12 16v-4M12 8h.01" />
                   </svg>
-                  {showHint ? `Starts with: ${headword.slice(0, 1).toUpperCase()} ${headword.slice(1).replace(/./g, '•')}` : 'Hint: first letter'}
+                  {isReverse
+                    ? (showHint ? `Context clue: “${mask(q.example || wordData?.example || 'Common in speech.')}”` : 'Hint: context clue')
+                    : (showHint ? `Starts with: ${headword.slice(0, 1).toUpperCase()} ${headword.slice(1).replace(/./g, '•')}` : 'Hint: first letter')}
                 </button>
               </div>
 
@@ -390,11 +447,25 @@ export function Recall({
                 <div style={{ fontSize: '14px', color: 'var(--fg2)', lineHeight: 1.45 }}>{q.secondaryMeaning}</div>
               </div>
               )}
+
+              {isReverse && q.relatesTo && (
+              <div style={{ padding: '10px 12px', borderRadius: '12px', background: 'rgba(0, 0, 0, 0.25)', border: '1px solid var(--line)' }}>
+                <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--acc2)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '3px' }}>Relates to</div>
+                <div style={{ fontSize: '14px', color: 'var(--fg2)', lineHeight: 1.45 }}>{q.relatesTo}</div>
+              </div>
+              )}
+
+              {isReverse && q.memoryTrigger && (
+              <div style={{ padding: '10px 12px', borderRadius: '12px', background: 'rgba(0, 0, 0, 0.25)', border: '1px solid var(--line)' }}>
+                <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--warn)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '3px' }}>Memory anchor</div>
+                <div style={{ fontSize: '14px', color: 'var(--fg2)', lineHeight: 1.45 }}>{q.memoryTrigger}</div>
+              </div>
+              )}
             </div>
           </div>
 
           {/* DRAG STAMPS */}
-          <div
+          <m.div
             className="stamp again"
             style={{
               position: 'absolute',
@@ -415,9 +486,9 @@ export function Recall({
             }}
           >
             DIDN’T KNOW
-          </div>
+          </m.div>
 
-          <div
+          <m.div
             className="stamp got"
             style={{
               position: 'absolute',
@@ -438,21 +509,33 @@ export function Recall({
             }}
           >
             KNEW IT
-          </div>
+          </m.div>
         </m.div>
       </div>
 
       {/* ACTION CONTROLS */}
-      <div style={{ marginTop: '18px' }}>
+      {/* Fixed height, and the feedback floats above it over the card's lower
+          edge, so showing feedback never resizes the card. */}
+      <div style={{ marginTop: '18px', position: 'relative', minHeight: '56px' }}>
         {feedback ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div
+          <div>
+            <m.div
               role="status"
               aria-live="polite"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={springs.reveal}
               style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                bottom: 'calc(100% + 10px)',
+                zIndex: 5,
                 padding: '12px 14px',
                 borderRadius: '14px',
-                background: feedback.isCorrect ? 'var(--okbg)' : 'var(--orgbg)',
+                background: 'var(--card2)',
+                border: `1px solid ${feedback.isCorrect ? 'rgba(91, 214, 155, 0.35)' : 'rgba(255, 159, 46, 0.35)'}`,
+                boxShadow: '0 10px 30px rgba(0, 0, 0, 0.5)',
                 color: feedback.isCorrect ? 'var(--ok)' : 'var(--org2)',
                 fontSize: '14px',
                 lineHeight: 1.45
@@ -464,8 +547,8 @@ export function Recall({
                   Remember: <b style={{ fontWeight: 600 }}>{headword}</b> means {q.definition || wordData?.definition}
                 </div>
               )}
-            </div>
-            <Button variant="light" size="default" onClick={advance}>
+            </m.div>
+            <Button variant="light" size="default" onClick={advance} style={{ height: '56px' }}>
               Next word →
             </Button>
           </div>
@@ -474,6 +557,7 @@ export function Recall({
             variant="light"
             size="default"
             onClick={handleFlip}
+            style={{ height: '56px' }}
           >
             Show answer
           </Button>

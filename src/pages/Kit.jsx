@@ -258,7 +258,7 @@ export default function Kit() {
             </p>
           </div>
           <Button variant="pri" onClick={() => { setIsSheetOpen(false); showToast('Practice session launched for albeit'); }}>
-            Practise now · 3 sentences
+            Practice now · 3 sentences
           </Button>
         </div>
       </Sheet>

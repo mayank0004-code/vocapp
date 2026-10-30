@@ -1,7 +1,7 @@
 import React from 'react';
 
 const STRENGTH_LABELS = [
-  'Not practised yet',
+  'Not practiced yet',
   'Weak',
   'Getting there',
   'Strong',

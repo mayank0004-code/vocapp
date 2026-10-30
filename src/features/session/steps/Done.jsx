@@ -37,6 +37,7 @@ export function Done({
     if (!canvas) return;
 
     const ctx = canvas.getContext('2d');
+    if (!ctx) return; // no 2D canvas available: skip the confetti
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
     canvas.width = rect.width * dpr;
@@ -120,10 +121,10 @@ export function Done({
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
-        height: '100%',
+        flex: '1 0 auto',
         maxWidth: '480px',
         margin: '0 auto',
-        padding: '20px 20px 32px',
+        padding: '20px 20px calc(32px + env(safe-area-inset-bottom, 0px))',
         color: 'var(--fg)'
       }}
     >
@@ -332,7 +333,7 @@ export function Done({
             size="default"
             onClick={onReviewWeak}
           >
-            Practise the {misses.length} weak word{misses.length > 1 ? 's' : ''}
+            Practice the {misses.length} weak word{misses.length > 1 ? 's' : ''}
           </Button>
         )}
 

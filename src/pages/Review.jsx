@@ -25,8 +25,11 @@ import { CheckCircle, XCircle, Loader2, FileSpreadsheet, Target } from '../compo
 import { springs, project } from '../motion/springs';
 
 /* ── Question type label ─────────────────────────────────── */
-function typeLabel() {
-  return 'Active Recall · Flashcard';
+function typeLabel(question) {
+  if (question?.direction === 'reverse') {
+    return 'Active Recall · Word → Meaning';
+  }
+  return 'Active Recall · Meaning → Word';
 }
 
 /* ── Progress Bar ────────────────────────────────────────── */
@@ -244,6 +247,7 @@ function CardContent({
   setIsFlipped
 }) {
   const disabled = !!feedback || evaluating;
+  const isReverse = question?.direction === 'reverse';
 
   // Masking helper for flashcards: ensures target word or root stem never leaks on front
   const maskTargetWord = (text, fallback = '') => {
@@ -264,7 +268,7 @@ function CardContent({
       {/* Question type label & Domain badge */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-3)' }}>
         <p className="t-label" style={{ margin: 0 }}>
-          {typeLabel(question.type)}
+          {typeLabel(question)}
         </p>
         {question.domainName && (
           <span style={{
@@ -305,39 +309,71 @@ function CardContent({
                 </span>
               </div>
 
-              {/* Target Definition Prompt */}
-              <p className="flashcard-text flashcard-question">
-                "{maskTargetWord(question.question || question.definition || word?.definition || '', 'Review this concept in your dictionary')}"
-              </p>
-
-              {/* Relates To ("Something that relates to the word") */}
-              {question.relatesTo && (
-                <div className="flashcard-relates-box">
-                  <div className="flashcard-box-label">
-                    <span>🌐 Relates to</span>
-                  </div>
-                  <p className="flashcard-box-text">
-                    {maskTargetWord(question.relatesTo)}
+              {isReverse ? (
+                /* ── REVERSE FRONT: Word Prominent Challenge ── */
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, textAlign: 'center', width: '100%', padding: 'var(--sp-2) 0' }}>
+                  <h3 className="t-title flashcard-word" style={{ fontSize: 'clamp(1.6rem, 5vw, 2.1rem)', marginBottom: '4px' }}>
+                    {word.word}
+                  </h3>
+                  {word.phonetic && (
+                    <span style={{ fontSize: 'var(--type-xs)', color: 'var(--text-tertiary)', fontStyle: 'italic', display: 'block', marginBottom: 'var(--sp-2)' }}>
+                      {word.phonetic}
+                    </span>
+                  )}
+                  <p style={{ fontSize: 'var(--type-sm)', color: 'var(--text-secondary)', margin: 'var(--sp-2) 0 0', fontStyle: 'italic', maxWidth: '38ch', lineHeight: 1.45 }}>
+                    Recall the definition, usage context, and collocations
                   </p>
+
+                  {/* Optional Context Clue Hint */}
+                  {showHint && (question.example || question.relatesTo) && (
+                    <div className="flashcard-relates-box" style={{ marginTop: 'var(--sp-3)', textAlign: 'left', width: '100%' }}>
+                      <div className="flashcard-box-label">
+                        <span>💡 Context Clue</span>
+                      </div>
+                      <p className="flashcard-box-text">
+                        "{maskTargetWord(question.example || question.relatesTo, 'Review this concept in context.')}"
+                      </p>
+                    </div>
+                  )}
                 </div>
+              ) : (
+                /* ── STANDARD FRONT: Definition/Masked Challenge ── */
+                <>
+                  {/* Target Definition Prompt */}
+                  <p className="flashcard-text flashcard-question">
+                    "{maskTargetWord(question.question || question.definition || word?.definition || '', 'Review this concept in your dictionary')}"
+                  </p>
+
+                  {/* Relates To ("Something that relates to the word") */}
+                  {question.relatesTo && (
+                    <div className="flashcard-relates-box">
+                      <div className="flashcard-box-label">
+                        <span>🌐 Relates to</span>
+                      </div>
+                      <p className="flashcard-box-text">
+                        {maskTargetWord(question.relatesTo)}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Memory Anchor ("Anything that reminds us of the word") */}
+                  {question.memoryTrigger && (
+                    <div className="flashcard-anchor-box">
+                      <div className="flashcard-box-label">
+                        <span>💡 Memory anchor</span>
+                      </div>
+                      <p className="flashcard-box-text">
+                        {maskTargetWord(question.memoryTrigger)}
+                      </p>
+                    </div>
+                  )}
+                </>
               )}
 
-              {/* Memory Anchor ("Anything that reminds us of the word") */}
-              {question.memoryTrigger && (
-                <div className="flashcard-anchor-box">
-                  <div className="flashcard-box-label">
-                    <span>💡 Memory anchor</span>
-                  </div>
-                  <p className="flashcard-box-text">
-                    {maskTargetWord(question.memoryTrigger)}
-                  </p>
-                </div>
-              )}
-
-              {/* First-Letter Hint & Tap to Flip Prompt */}
+              {/* First-Letter / Context Hint & Tap to Flip Prompt */}
               {!isFlipped && (
                 <div style={{ marginTop: 'auto', paddingTop: 'var(--sp-3)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 'var(--sp-2)', width: '100%' }}>
-                  {showHint && word?.word && (
+                  {!isReverse && showHint && word?.word && (
                     <span style={{ fontSize: 'var(--type-xs)', fontWeight: 600, color: 'var(--accent-color)', background: 'rgba(0,113,227,0.08)', padding: '2px 8px', borderRadius: 'var(--radius-pill)' }}>
                       Starts with: {word.word.slice(0, 1).toUpperCase()} {word.word.slice(1).replace(/./g, '•')}
                     </span>
@@ -349,10 +385,12 @@ function CardContent({
                         onClick={(e) => { e.stopPropagation(); setShowHint(true); }}
                         style={{ background: 'none', border: 'none', color: 'var(--text-tertiary)', fontSize: 'var(--type-xs)', cursor: 'pointer', padding: '2px 4px' }}
                       >
-                        💡 Hint (First Letter)
+                        {isReverse ? '💡 Context Hint' : '💡 Hint (First Letter)'}
                       </button>
                     )}
-                    <span className="t-label flashcard-cue" style={{ margin: 0 }}>Tap or Spacebar to reveal answer</span>
+                    <span className="t-label flashcard-cue" style={{ margin: 0 }}>
+                      {isReverse ? 'Tap or Spacebar to reveal meaning' : 'Tap or Spacebar to reveal answer'}
+                    </span>
                   </div>
                 </div>
               )}
@@ -360,49 +398,124 @@ function CardContent({
 
             {/* ── FLASHCARD BACK (Reveal & Dual-Meaning Verification) ── */}
             <div className="flashcard-back">
-              <div style={{ textAlign: 'center', marginBottom: 'var(--sp-2)', width: '100%' }}>
-                <h3 className="t-title flashcard-word">{word.word}</h3>
-                {word.phonetic && (
-                  <span style={{ fontSize: 'var(--type-xs)', color: 'var(--text-tertiary)', fontStyle: 'italic', display: 'block', marginBottom: '4px' }}>
-                    {word.phonetic}
-                  </span>
-                )}
-                <p className="flashcard-text flashcard-definition">
-                  {question.definition || word.definition}
-                </p>
-              </div>
+              {isReverse ? (
+                /* ── REVERSE BACK: Definition & Real-World Context ── */
+                <div>
+                  <div style={{ textAlign: 'center', marginBottom: 'var(--sp-2)', width: '100%' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--accent-color)', display: 'block', marginBottom: '4px' }}>
+                      Meaning · {word.word}
+                    </span>
+                    <p className="flashcard-text flashcard-question" style={{ fontStyle: 'normal', color: 'var(--text-primary)', marginBottom: 'var(--sp-2)', fontSize: 'clamp(1rem, 3.2vw, 1.15rem)', fontWeight: 600 }}>
+                      "{question.definition || word.definition}"
+                    </p>
+                  </div>
 
-              {/* Example in Context */}
-              {(question.example || word.example) && (
-                <div style={{
-                  marginTop: 'var(--sp-1)',
-                  marginBottom: 'var(--sp-2)',
-                  padding: 'var(--sp-2) var(--sp-3)',
-                  background: 'rgba(0,113,227,0.05)',
-                  borderRadius: 'var(--radius-md)',
-                  borderLeft: '3px solid var(--accent-color)',
-                  textAlign: 'left'
-                }}>
-                  <span style={{
-                    display: 'block',
-                    fontSize: '10px',
-                    fontWeight: 700,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
-                    color: 'var(--accent-color)',
-                    marginBottom: '2px'
-                  }}>
-                    In Context
-                  </span>
-                  <p style={{
-                    margin: 0,
-                    fontSize: 'var(--type-xs)',
-                    lineHeight: 1.45,
-                    fontStyle: 'italic',
-                    color: 'var(--text-primary)'
-                  }}>
-                    "{question.example || word.example}"
-                  </p>
+                  {/* Example in Context */}
+                  {(question.example || word.example) && (
+                    <div style={{
+                      marginTop: 'var(--sp-1)',
+                      marginBottom: 'var(--sp-2)',
+                      padding: 'var(--sp-2) var(--sp-3)',
+                      background: 'rgba(0,113,227,0.05)',
+                      borderRadius: 'var(--radius-md)',
+                      borderLeft: '3px solid var(--accent-color)',
+                      textAlign: 'left'
+                    }}>
+                      <span style={{
+                        display: 'block',
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em',
+                        color: 'var(--accent-color)',
+                        marginBottom: '2px'
+                      }}>
+                        In Context
+                      </span>
+                      <p style={{
+                        margin: 0,
+                        fontSize: 'var(--type-xs)',
+                        lineHeight: 1.45,
+                        fontStyle: 'italic',
+                        color: 'var(--text-primary)'
+                      }}>
+                        "{question.example || word.example}"
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Relates To ("Something that relates to the word") */}
+                  {question.relatesTo && (
+                    <div className="flashcard-relates-box" style={{ margin: 'var(--sp-2) 0' }}>
+                      <div className="flashcard-box-label">
+                        <span>🌐 Relates to</span>
+                      </div>
+                      <p className="flashcard-box-text">
+                        {question.relatesTo}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Memory Anchor ("Anything that reminds us of the word") */}
+                  {question.memoryTrigger && (
+                    <div className="flashcard-anchor-box" style={{ margin: 'var(--sp-2) 0' }}>
+                      <div className="flashcard-box-label">
+                        <span>💡 Memory anchor</span>
+                      </div>
+                      <p className="flashcard-box-text">
+                        {question.memoryTrigger}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* ── STANDARD BACK: Target Word Reveal ── */
+                <div>
+                  <div style={{ textAlign: 'center', marginBottom: 'var(--sp-2)', width: '100%' }}>
+                    <h3 className="t-title flashcard-word">{word.word}</h3>
+                    {word.phonetic && (
+                      <span style={{ fontSize: 'var(--type-xs)', color: 'var(--text-tertiary)', fontStyle: 'italic', display: 'block', marginBottom: '4px' }}>
+                        {word.phonetic}
+                      </span>
+                    )}
+                    <p className="flashcard-text flashcard-definition">
+                      {question.definition || word.definition}
+                    </p>
+                  </div>
+
+                  {/* Example in Context */}
+                  {(question.example || word.example) && (
+                    <div style={{
+                      marginTop: 'var(--sp-1)',
+                      marginBottom: 'var(--sp-2)',
+                      padding: 'var(--sp-2) var(--sp-3)',
+                      background: 'rgba(0,113,227,0.05)',
+                      borderRadius: 'var(--radius-md)',
+                      borderLeft: '3px solid var(--accent-color)',
+                      textAlign: 'left'
+                    }}>
+                      <span style={{
+                        display: 'block',
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em',
+                        color: 'var(--accent-color)',
+                        marginBottom: '2px'
+                      }}>
+                        In Context
+                      </span>
+                      <p style={{
+                        margin: 0,
+                        fontSize: 'var(--type-xs)',
+                        lineHeight: 1.45,
+                        fontStyle: 'italic',
+                        color: 'var(--text-primary)'
+                      }}>
+                        "{question.example || word.example}"
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -423,7 +536,7 @@ function CardContent({
               {/* Active Recall Self-Assessment */}
               <div style={{ width: '100%', marginTop: 'auto', paddingTop: 'var(--sp-2)' }}>
                 <p style={{ fontSize: '11px', color: 'var(--text-tertiary)', textAlign: 'center', marginBottom: 'var(--sp-2)', letterSpacing: '0.03em' }}>
-                  Did you recall the exact word before flipping?
+                  {isReverse ? 'Did you recall the exact meaning before flipping?' : 'Did you recall the exact word before flipping?'}
                 </p>
                 <div style={{ display: 'flex', gap: 'var(--sp-2)' }}>
                   <button
@@ -566,6 +679,7 @@ export default function Review({ currentUser, isActive }) {
   const currentBankIdRef  = useRef(null);
   const recentTypesRef    = useRef([]);
   const userLevelRef      = useRef(1);
+  const fallbackQuestionRef = useRef(null);
 
   // Practice weak words re-queue handler
   const handlePracticeWeakWords = () => {
@@ -665,7 +779,7 @@ export default function Review({ currentUser, isActive }) {
   }, [isActive]);
 
   /* ── Enhanced Local Fallback Engine (0ms Rich Instant Synthesis) ── */
-  const buildLocalQuestion = (wordObj) => {
+  const buildLocalQuestion = (wordObj, forcedDirection = null) => {
     if (!wordObj || !wordObj.word) return null;
 
     const sentences = [
@@ -679,11 +793,13 @@ export default function Review({ currentUser, isActive }) {
     const hash = getWordHash(cleanWord);
     const hasPolysemy = !!(wordObj.contextMeaning && wordObj.contextMeaning.toLowerCase() !== (wordObj.definition || '').toLowerCase());
     const isSecondary = hasPolysemy && (hash % 2 === 0);
+    const direction = forcedDirection || (Math.random() < 0.5 ? 'reverse' : 'standard');
 
     return {
       type: 'flashcard',
+      direction,
       domain: 'local',
-      domainName: 'Active Recall',
+      domainName: direction === 'reverse' ? 'Word to Meaning' : 'Active Recall',
       word: wordObj.word,
       definition: (isSecondary ? wordObj.contextMeaning : wordObj.definition) || wordObj.definition || 'Review definition in dictionary.',
       relatesTo: wordObj.vibeCheck || (sentences[0] ? `Real-world context: "${sentences[0]}"` : `Common in everyday speech and thoughtful writing.`),
@@ -705,9 +821,17 @@ export default function Review({ currentUser, isActive }) {
   const currentWord = dueWords[currentIndex];
 
   // Active question is guaranteed ready in 0ms (from state, prefetch cache, or instant local synthesis)
-  const activeQuestion = (question && question.word === currentWord?.word)
-    ? question
-    : (prefetchedMapRef.current.get(currentWord?.id)?.question || buildLocalQuestion(currentWord));
+  let activeQuestion = (question && question.word === currentWord?.word) ? question : null;
+  if (!activeQuestion && currentWord) {
+    if (prefetchedMapRef.current.has(currentWord.id)) {
+      activeQuestion = prefetchedMapRef.current.get(currentWord.id)?.question;
+    } else {
+      if (!fallbackQuestionRef.current || fallbackQuestionRef.current.word !== currentWord.word) {
+        fallbackQuestionRef.current = buildLocalQuestion(currentWord);
+      }
+      activeQuestion = fallbackQuestionRef.current;
+    }
+  }
 
   useEffect(() => {
     if (currentWord) loadQuestion(currentWord, currentIndex);
@@ -740,11 +864,12 @@ export default function Review({ currentUser, isActive }) {
 
       try {
         // Tier 1: Check existing question bank (instant <50ms cache)
-        const local = buildLocalQuestion(targetWord);
+        const direction = Math.random() < 0.5 ? 'reverse' : 'standard';
+        const local = buildLocalQuestion(targetWord, direction);
         const existing = await getWordBankQuestions(currentUser.uid, targetWord.word);
         const existingFlashcard = existing.find(q => q.type === 'flashcard');
         if (existingFlashcard) {
-          const picked = { ...local, ...existingFlashcard, type: 'flashcard' };
+          const picked = { ...local, ...existingFlashcard, type: 'flashcard', direction: existingFlashcard.direction || direction };
           prefetchedMapRef.current.set(targetWord.id, { question: picked, bankId: picked.id });
           isFetchingRef.current.delete(targetWord.id);
           continue;
@@ -786,9 +911,14 @@ export default function Review({ currentUser, isActive }) {
       prefetchedMapRef.current.delete(wordObj.id);
       targetQuestion = cached.question;
       bankId = cached.bankId || null;
+    } else if (fallbackQuestionRef.current && fallbackQuestionRef.current.word === wordObj.word) {
+      targetQuestion = fallbackQuestionRef.current;
+      fallbackQuestionRef.current = null;
+      bankId = null;
     } else {
       // 0ms instant local question synthesis from dictionary data
-      targetQuestion = buildLocalQuestion(wordObj);
+      const direction = Math.random() < 0.5 ? 'reverse' : 'standard';
+      targetQuestion = buildLocalQuestion(wordObj, direction);
       bankId = null;
     }
 
@@ -844,10 +974,14 @@ export default function Review({ currentUser, isActive }) {
 
       if (finalGuess === "I don't know") {
         isCorrect = false;
-        message   = `The correct word was: ${activeQuestion.correctAnswer || currentWord.word}. ${message}`;
+        message = activeQuestion.direction === 'reverse'
+          ? `"${currentWord.word}" means: ${activeQuestion.definition || currentWord.definition}.`
+          : `The correct word was: ${activeQuestion.correctAnswer || currentWord.word}. ${message}`;
       } else {
         isCorrect = finalGuess.toLowerCase().trim() === (activeQuestion.correctAnswer || currentWord.word).toLowerCase().trim();
-        message = isCorrect ? 'Excellent active recall!' : `The target word was: ${currentWord.word}.`;
+        message = activeQuestion.direction === 'reverse'
+          ? (isCorrect ? 'Excellent recall of the meaning!' : `"${currentWord.word}" means: ${activeQuestion.definition || currentWord.definition}.`)
+          : (isCorrect ? 'Excellent active recall!' : `The target word was: ${currentWord.word}.`);
       }
 
       if (navigator.vibrate) navigator.vibrate(isCorrect ? [15, 50, 15] : [50, 50, 50]);

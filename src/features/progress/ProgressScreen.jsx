@@ -1,13 +1,12 @@
 import React, { useState, useMemo } from 'react';
+import { useTopBarScroll } from '../../motion/useTopBarScroll';
 import { useData, useWords, useStats, useVault, useAnthology } from '../../data/DataProvider';
 import { CANONICAL_HABITS } from '../../services/db';
 import { pillarOfMistake } from '../practice/craft';
 import { useNav } from '../../app/NavStack';
 import { triggerHaptic } from '../../motion/haptics';
 import Button from '../../ui/Button';
-import { VaultPage } from '../practice/VaultPage';
-import { AnthologyPage } from '../practice/AnthologyPage';
-import { DrillPage } from '../practice/DrillPage';
+import { VaultPage, AnthologyPage, DrillPage } from '../lazyPages';
 import { useLayout } from '../../motion/useLayout';
 import { useTabActivation } from '../../motion/useTabActivation';
 import CountUp from '../../ui/CountUp';
@@ -48,8 +47,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
 
   const currentStreak = stats?.currentStreak || 0;
   const highestStreak = stats?.highestStreak || 0;
-
-  const [scrollTop, setScrollTop] = useState(0);
+  const handleTopBarScroll = useTopBarScroll();
   const [xpBarFilled, setXpBarFilled] = useState(false);
 
   // XP bar animation trigger
@@ -61,9 +59,6 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
     return () => clearTimeout(timer);
   }, [activationKey]);
 
-  // Frosted topbar interpolation
-  const topBarProgress = Math.min(1, Math.max(0, (scrollTop - 20) / 34));
-
   // Rank (Insights.jsx hero card): calcCraftLevel over total craft XP + combined tier completions
   const rankInfo = craftLevelInfo || { level: 1, rank: 'Apprentice', currentBase: 0, nextThreshold: 100 };
   const rankPct = rankProgressPct(totalCraftXp, rankInfo);
@@ -73,7 +68,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
     () => SKILL_KEYS.map((key) => ({ key, name: PILLAR_UI[key].name, ...pillarSkill(craft?.[key]) })),
     [craft]
   );
-  const skillsPractised = SKILL_KEYS.filter((key) => (craft?.[key]?.solved || 0) > 0).length;
+  const skillsPracticed = SKILL_KEYS.filter((key) => (craft?.[key]?.solved || 0) > 0).length;
 
   const accuracy = useMemo(() => reviewAccuracy(stats), [stats]);
 
@@ -119,6 +114,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
       title: 'Mistake Vault',
       component: VaultPage,
       props: {
+        backLabel: 'Progress',
         onFixMistake: (m) => {
           push({
             id: `drill-fix-${m.id}`,
@@ -127,7 +123,8 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
             props: {
               pillar: pillarOfMistake(m),
               initialTier: 3,
-              mistake: m
+              mistake: m,
+              backLabel: 'Vault'
             },
             hideTab: true
           });
@@ -143,6 +140,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
       id: 'anthology',
       title: 'Anthology',
       component: AnthologyPage,
+      props: { backLabel: 'Progress' },
       hideTab: true
     });
   };
@@ -158,7 +156,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
       id: `drill-${SKILL_KEYS.indexOf(pillar)}-1`,
       title: PILLAR_UI[pillar].name,
       component: DrillPage,
-      props: { skillId: SKILL_KEYS.indexOf(pillar), pillar, initialTier: 1 },
+      props: { skillId: SKILL_KEYS.indexOf(pillar), pillar, initialTier: 1, backLabel: 'Progress' },
       hideTab: true
     });
   };
@@ -168,7 +166,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
 
   // Sub-components for flexible multi-column rendering
   const StreakCard = (
-    <section key={`streak-${activationKey}`} className="pcard streakc card-cascade" aria-label="Streak" style={{ margin: 0, '--i': 0 }}>
+    <section className="pcard streakc card-cascade" aria-label="Streak" style={{ margin: 0, '--i': 0 }}>
       <div className="r1">
         <div>
           <span className="lab">Streak</span>
@@ -206,7 +204,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
       <div className="calh" aria-hidden="true">
         <span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span>
       </div>
-      <div key={`cal-${activationKey}`} className="cal go" role="img" aria-label="Activity calendar">
+      <div className="cal go" role="img" aria-label="Activity calendar">
         {calendarCells.map((c) => (
           <i
             key={c.index}
@@ -221,7 +219,6 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
 
   const MetricTiles = (
     <div
-      key={`tiles-${activationKey}`}
       className="tiles"
       style={isLaptop ? { margin: 0, gridColumn: '1 / -1', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '20px' } : { margin: 0 }}
     >
@@ -254,7 +251,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
         <b className="num">
           <CountUp value={totalCraftSolved} enabled={isActive} duration={700} />
         </b>
-        <small>{skillsPractised > 0 ? `across ${skillsPractised} ${skillsPractised === 1 ? 'skill' : 'skills'}` : 'none yet'}</small>
+        <small>{skillsPracticed > 0 ? `across ${skillsPracticed} ${skillsPracticed === 1 ? 'skill' : 'skills'}` : 'none yet'}</small>
       </button>
 
       <button
@@ -289,7 +286,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
   );
 
   const RankCard = (
-    <section key={`rank-${activationKey}`} className="pcard rank card-cascade" aria-label="Writing level" style={{ margin: 0, '--i': 1 }}>
+    <section className="pcard rank card-cascade" aria-label="Writing level" style={{ margin: 0, '--i': 1 }}>
       <div className="r1">
         <span>Writing rank {rankInfo.level} of 5</span>
         <b>{rankInfo.rank}</b>
@@ -298,7 +295,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
         <i
           style={{
             width: xpBarFilled ? `${rankPct}%` : '0%',
-            transition: 'width 0.85s cubic-bezier(0.16, 1, 0.3, 1)'
+            transition: 'width 0.85s cubic-bezier(0.32, 0.72, 0, 1)'
           }}
         />
       </span>
@@ -313,7 +310,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
                   <span>Level {s.level}</span>
                 </div>
                 <span className="bar">
-                  <i style={{ width: xpBarFilled ? `${s.pct}%` : '0%', transition: 'width 0.85s cubic-bezier(0.16, 1, 0.3, 1)' }} />
+                  <i style={{ width: xpBarFilled ? `${s.pct}%` : '0%', transition: 'width 0.85s cubic-bezier(0.32, 0.72, 0, 1)' }} />
                 </span>
               </div>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--mute)', flexShrink: 0, marginLeft: '6px' }}>
@@ -327,7 +324,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
   );
 
   const SlipsCard = (
-    <section key={`slips-${activationKey}`} className="pcard spec card-cascade" aria-label="Where your slips happen" style={{ margin: 0, '--i': 2 }}>
+    <section className="pcard spec card-cascade" aria-label="Where your slips happen" style={{ margin: 0, '--i': 2 }}>
       <div className="hd">
         <h2>Where your slips happen</h2>
         <span>{totalSlips} total</span>
@@ -358,7 +355,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
               <span>{c} · {slipPct(c)}%</span>
             </div>
             <span className={`bar ${key === topTag ? 'org' : ''}`} style={{ width: '100%' }}>
-              <i style={{ width: xpBarFilled && totalSlips > 0 ? `${(c / maxSlips) * 100}%` : '0%', transition: 'width 0.85s cubic-bezier(0.16, 1, 0.3, 1)' }} />
+              <i style={{ width: xpBarFilled && totalSlips > 0 ? `${(c / maxSlips) * 100}%` : '0%', transition: 'width 0.85s cubic-bezier(0.32, 0.72, 0, 1)' }} />
             </span>
           </button>
         ))}
@@ -367,7 +364,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
   );
 
   const FocusCard = (
-    <section key={`focus-${activationKey}`} className="pcard focus card-cascade" aria-label="Focus area" style={{ margin: 0, '--i': 3 }}>
+    <section className="pcard focus card-cascade" aria-label="Focus area" style={{ margin: 0, '--i': 3 }}>
       {guide ? (
         <>
           <span className="lab">Focus area · {guide.category}</span>
@@ -407,7 +404,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
           marginTop: '4px'
         }}
       >
-        {topTag ? `Practise ${PILLAR_UI[topTag].name}` : 'Start practising'}
+        {topTag ? `Practice ${PILLAR_UI[topTag].name}` : 'Start practicing'}
       </Button>
     </section>
   );
@@ -422,7 +419,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
         {habits.length === 0 ? (
           <li>
             <p style={{ margin: 0, padding: '12px 0', fontSize: '14px', color: 'var(--fg3)', lineHeight: 1.5 }}>
-              No recurring habits flagged yet. As you practise drills, your writing coach will track patterns like run-on sentences, comma splices or tense drift here.
+              No recurring habits flagged yet. As you practice drills, your writing coach will track patterns like run-on sentences, comma splices or tense drift here.
             </p>
           </li>
         ) : (
@@ -470,57 +467,31 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
   return (
     <div
       className="scroller"
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={handleTopBarScroll}
       style={{
         background: 'var(--bg)',
         color: 'var(--fg)',
         fontFamily: 'var(--sans)'
       }}
     >
-      {/* Frosted Topbar Interpolation */}
-      <div
-        style={{
-          position: 'sticky',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: '48px',
-          zIndex: 20,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: `rgba(11, 11, 13, ${(topBarProgress * 0.85).toFixed(2)})`,
-          backdropFilter: topBarProgress > 0.05 ? 'blur(20px) saturate(180%)' : 'none',
-          WebkitBackdropFilter: topBarProgress > 0.05 ? 'blur(20px) saturate(180%)' : 'none',
-          borderBottom: topBarProgress > 0.05 ? '0.5px solid var(--line)' : '0.5px solid transparent',
-          transition: 'border 0.2s',
-          pointerEvents: 'none'
-        }}
-      >
-        <span
-          style={{
-            fontSize: '17px',
-            fontWeight: 600,
-            letterSpacing: '-0.015em',
-            opacity: topBarProgress,
-            transform: `translate3d(0, ${(1 - topBarProgress) * 6}px, 0)`,
-            transition: 'opacity 0.2s var(--ease), transform 0.2s var(--ease)'
-          }}
-        >
-          Progress
-        </span>
+      {/* Fading top bar (driven by --tp, no re-render on scroll) */}
+      <div className="topbar-fade" style={{ height: 'var(--topH)' }}>
+        <span>Progress</span>
       </div>
 
       <div style={{ maxWidth: 'var(--content-max)', margin: '0 auto', padding: '0 var(--gutter, 16px)' }}>
         {/* Large Title Header */}
-        <header style={{ padding: '16px 4px 12px' }}>
+        <header style={{ padding: '8px 4px 12px' }}>
+          <small style={{ fontSize: '13px', color: 'var(--mute)', fontWeight: 500, display: 'block', marginBottom: '2px' }}>
+            {allWords.length} {allWords.length === 1 ? 'word' : 'words'} · {rankInfo.rank}
+          </small>
           <h1
             style={{
               margin: 0,
               fontSize: isLaptop ? '40px' : '34px',
               fontWeight: 700,
-              letterSpacing: '-0.025em',
-              lineHeight: 1.1
+              letterSpacing: '-0.03em',
+              lineHeight: 1.08
             }}
           >
             Progress

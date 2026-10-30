@@ -4,9 +4,10 @@ import { useAnthology, useData } from '../../data/DataProvider';
 import { deleteFromAnthology, saveToAnthology } from '../../services/db';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
+import NavBar from '../../ui/NavBar';
 import { PILLARS, normalizePillar } from './craft';
 
-export function AnthologyPage({ onBack }) {
+export function AnthologyPage({ onBack, backLabel = 'Practice' }) {
   const containerRef = useEdgeBack({ onPop: onBack, enabled: true });
   const { currentUser } = useData();
   const { anthology = [] } = useAnthology();
@@ -81,47 +82,7 @@ export function AnthologyPage({ onBack }) {
         paddingBottom: '80px'
       }}
     >
-      {/* Top Header Navigation */}
-      <header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 10,
-          background: 'rgba(11, 11, 13, 0.85)',
-          backdropFilter: 'blur(22px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(22px) saturate(180%)',
-          borderBottom: '0.5px solid var(--line)',
-          height: 'var(--topH, 56px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 16px'
-        }}
-      >
-        <button
-          type="button"
-          onClick={onBack}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            color: 'var(--acc2)',
-            fontSize: '15px',
-            fontWeight: 500,
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer'
-          }}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-            <path d="M15 18l-6-6 6-6" />
-          </svg>
-          Practice
-        </button>
-
-        <span style={{ fontSize: '16px', fontWeight: 600 }}>Anthology</span>
-        <div style={{ width: '60px' }} />
-      </header>
+      <NavBar backLabel={backLabel} onBack={onBack} title="Anthology" />
 
       {/* Main Content */}
       <div style={{ padding: '20px 20px 0' }}>

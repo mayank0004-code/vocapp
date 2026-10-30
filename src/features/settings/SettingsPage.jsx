@@ -12,6 +12,7 @@ import {
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
 import Button from '../../ui/Button';
+import NavBar from '../../ui/NavBar';
 
 // Mirrors the level profiles the sentence generator uses (functions/index.js).
 const LEVELS = [
@@ -62,7 +63,7 @@ const QUESTION_TYPE_LABELS = {
   'fill-in-the-blank': 'Fill in the blank'
 };
 
-export function SettingsPage({ onBack = () => {}, onSignOut = () => {} }) {
+export function SettingsPage({ onBack = () => {}, onSignOut = () => {}, backLabel = 'Back' }) {
   const containerRef = useEdgeBack({ onPop: onBack, enabled: true });
   const { currentUser } = useData();
   const { settings, updateSettings } = useSettings();
@@ -110,6 +111,8 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {} }) {
     let cancelled = false;
     getQuestionBank(uid, QUESTION_BANK_LIMIT).then((list) => {
       if (!cancelled) setQuestions(list || []);
+    }).catch((err) => {
+      console.warn('Could not load question bank:', err);
     }).finally(() => {
       if (!cancelled) setQuestionsLoading(false);
     });
@@ -128,18 +131,28 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {} }) {
     setPushError('');
     if (pushReminders) {
       setPushReminders(false);
-      await updateSettings({ notificationsEnabled: false });
       showToast('Reminders turned off');
+      updateSettings({ notificationsEnabled: false }).catch((err) => {
+        console.error('Could not save reminder setting:', err);
+        setPushReminders(true);
+        showToast('Couldn’t turn reminders off. Try again.');
+      });
       return;
     }
     // Same flow as classic: ask for permission and register the FCM token.
     setPushBusy(true);
-    const token = await enablePushNotifications(uid);
-    setPushBusy(false);
+    let token = null;
+    try {
+      token = await enablePushNotifications(uid);
+    } catch (err) {
+      console.error('Enabling reminders failed:', err);
+    } finally {
+      setPushBusy(false);
+    }
     if (token) {
       setPushReminders(true);
-      await updateSettings({ notificationsEnabled: true });
       showToast('Daily practice reminders on');
+      updateSettings({ notificationsEnabled: true }).catch((err) => console.error('Could not save reminder setting:', err));
     } else {
       setPushError('Permission denied or notifications aren’t supported in this browser. On iOS, add Vocapp to your Home Screen first.');
     }
@@ -152,11 +165,19 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {} }) {
     updateSettings({ timingMode: mode });
   };
 
+  // The time picker fires on every wheel tick / keystroke: save once the
+  // user settles, with a single confirmation.
+  const timeSaveRef = React.useRef(null);
+  useEffect(() => () => clearTimeout(timeSaveRef.current), []);
   const handleTimeInput = (val) => {
     if (!val) return;
     setCustomTime(val);
-    updateSettings({ customTime: val });
-    showToast(`Reminder set for ${val}`);
+    clearTimeout(timeSaveRef.current);
+    timeSaveRef.current = setTimeout(() => {
+      Promise.resolve(updateSettings({ customTime: val }))
+        .then(() => showToast(`Reminder set for ${val}`))
+        .catch(() => showToast('Couldn’t save the reminder time. Try again.'));
+    }, 700);
   };
 
   const handleToggleAuto = () => {
@@ -225,62 +246,7 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {} }) {
         WebkitOverflowScrolling: 'touch'
       }}
     >
-      {/* Top Navigation Bar */}
-      <header
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 10,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '12px 16px',
-          background: 'rgba(22, 22, 24, 0.85)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
-          borderBottom: '0.5px solid var(--line)'
-        }}
-      >
-        <button
-          onClick={onBack}
-          className="press"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            color: 'var(--acc2)',
-            fontSize: '16px',
-            fontWeight: 500,
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer'
-          }}
-        >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="m15 18-6-6 6-6" />
-          </svg>
-          Back
-        </button>
-
-        <span style={{ fontSize: '17px', fontWeight: 600, letterSpacing: '-0.015em' }}>
-          Settings
-        </span>
-
-        <button
-          onClick={onBack}
-          className="press"
-          style={{
-            fontSize: '16px',
-            fontWeight: 600,
-            color: 'var(--acc2)',
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer'
-          }}
-        >
-          Done
-        </button>
-      </header>
+      <NavBar backLabel={backLabel} onBack={onBack} title="Settings" />
 
       <div style={{ maxWidth: '480px', margin: '0 auto' }}>
         {/* Large Title */}
@@ -371,7 +337,7 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {} }) {
 
               {timingMode === 'smart' ? (
                 <p className="note fadein" style={{ margin: '4px 0 0' }}>
-                  We remind you at the hour you usually practise.{' '}
+                  We remind you at the hour you usually practice.{' '}
                   {peakHour !== null
                     ? `Right now that's around ${formatHour(peakHour)}.`
                     : 'Until we learn your rhythm, that’s around 6 pm.'}

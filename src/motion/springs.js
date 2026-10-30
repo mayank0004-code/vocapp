@@ -12,17 +12,28 @@ export function springFromResponse(response, dampingRatio = 1.0) {
   return { type: 'spring', stiffness, damping, mass: 1 };
 }
 
+// Timed curve for things the user does NOT touch (fades, entrances, bars):
+// starts quickly and settles gently, the shape iOS uses for its sheets.
+// Anything gesture-driven uses the springs below instead, so it can inherit
+// the finger's velocity and be interrupted.
+export const EASE = [0.32, 0.72, 0, 1];
+export const EASE_CSS = 'cubic-bezier(0.32, 0.72, 0, 1)';
+
 export const springs = {
   // Tapped UI (Tab indicator, skill highlight): response 0.42s, damping 0.86
   indicator: { type: 'spring', stiffness: 224, damping: 26 },
   tapped:    { type: 'spring', stiffness: 224, damping: 26 },
 
-  // Content, Pager snap, Page push: response 0.40s, damping 1.0 (critically damped)
-  content:   { type: 'spring', stiffness: 247, damping: 31 },
-  reveal:    { type: 'spring', stiffness: 247, damping: 31 },
+  // Content, pager snap, page push/pop: critically damped (no overshoot),
+  // response 0.38s. Springs start from the current velocity automatically.
+  content:   { type: 'spring', stiffness: 273, damping: 33 },
+  reveal:    { type: 'spring', stiffness: 273, damping: 33 },
 
-  // Bottom sheets: response 0.34s, damping 0.88
-  sheet:     { type: 'spring', stiffness: 342, damping: 33 },
+  // Bottom sheets: critically damped, response 0.36s
+  sheet:     { type: 'spring', stiffness: 305, damping: 35 },
+
+  // Finishing a swipe the user threw (page back, sheet dismiss): response 0.32s
+  flick:     { type: 'spring', stiffness: 386, damping: 39 },
 
   // Thrown / Card fly-off: response 0.32s, damping 1.0 with release velocity
   thrown:    { type: 'spring', stiffness: 386, damping: 39 },
@@ -35,7 +46,7 @@ export const springs = {
   snappy:    { type: 'spring', stiffness: 320, damping: 28 },
 };
 
-export const pressCss = 'transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1)';
+export const pressCss = 'transform 140ms cubic-bezier(0.32, 0.72, 0, 1)';
 
 /**
  * Apple-style momentum projection.

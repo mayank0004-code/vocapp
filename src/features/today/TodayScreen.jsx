@@ -1,8 +1,8 @@
 import React, { useState, useMemo } from 'react';
+import { useTopBarScroll } from '../../motion/useTopBarScroll';
 import { useWords, useStats, useVault, useAnthology, useData } from '../../data/DataProvider';
 import { PILLARS, getRecommendedPillar, pillarOfMistake } from '../practice/craft';
-import { DrillPage } from '../practice/DrillPage';
-import { AnthologyPage } from '../practice/AnthologyPage';
+import { DrillPage, AnthologyPage, SettingsPage } from '../lazyPages';
 import { useNav } from '../../app/NavStack';
 import Chip from '../../ui/Chip';
 import BellPopover from './BellPopover';
@@ -11,7 +11,6 @@ import SessionCard from './SessionCard';
 import Capture from './Capture';
 import SavedList from './SavedList';
 import WordDetailPage from '../words/WordDetailPage';
-import SettingsPage from '../settings/SettingsPage';
 import { useLayout } from '../../motion/useLayout';
 import { useTabActivation } from '../../motion/useTabActivation';
 
@@ -28,13 +27,13 @@ export function TodayScreen({
   const displayStreak = currentStreak || 0;
   const { openMistakes, allMistakes } = useVault();
   const tuneUpPillar = PILLARS[getRecommendedPillar(allMistakes)];
-  const drillsRemaining = Math.max(0, 2 - (todayPlan?.drillsDone || 0));
+  const drillsRemaining = todayPlan?.drillsRemaining ?? 0;
   const { anthology } = useAnthology();
   const { push } = useNav();
   const { isLaptop, isTablet } = useLayout();
 
   const [isBellOpen, setIsBellOpen] = useState(false);
-  const [scrollTop, setScrollTop] = useState(0);
+  const handleTopBarScroll = useTopBarScroll();
 
   // Formatted date (e.g. "Monday, 12 October")
   const dateString = useMemo(() => {
@@ -54,7 +53,7 @@ export function TodayScreen({
   const expiringWord = expiringWords[0] || null;
 
   // Writing practice in the daily session uses the oldest saved-for-later word,
-  // the same pending list the classic Today page practises from.
+  // the same pending list the classic Today page practices from.
   const targetWordData = useMemo(() => {
     return [...savedWords].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0] || null;
   }, [savedWords]);
@@ -68,7 +67,7 @@ export function TodayScreen({
       id: 'settings-screen',
       title: 'Settings',
       component: SettingsPage,
-      props: { onSignOut },
+      props: { onSignOut, backLabel: 'Today' },
       hideTab: true
     });
   };
@@ -78,7 +77,11 @@ export function TodayScreen({
       id: `word-${word.word}`,
       title: word.word,
       component: WordDetailPage,
-      props: { word },
+      props: {
+        word,
+        backLabel: 'Today',
+        onPractice: (w) => onStartSession('practice-word', { wordData: w })
+      },
       hideTab: false
     });
   };
@@ -93,58 +96,27 @@ export function TodayScreen({
         id: `drill-fix-${data.id}`,
         title: 'Drill',
         component: DrillPage,
-        props: { pillar: pillarOfMistake(data), initialTier: 3, mistake: data },
+        props: { pillar: pillarOfMistake(data), initialTier: 3, mistake: data, backLabel: 'Today' },
         hideTab: true
       });
     } else if (actionType === 'anthology') {
-      push({ id: 'anthology', title: 'Anthology', component: AnthologyPage, hideTab: true });
+      push({ id: 'anthology', title: 'Anthology', component: AnthologyPage, props: { backLabel: 'Today' }, hideTab: true });
     }
   };
-
-  // Frosted topbar interpolation: clamp((scrollTop - 20) / 34, 0, 1)
-  const topBarProgress = Math.min(1, Math.max(0, (scrollTop - 20) / 34));
 
   return (
     <div
       className="scroller"
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={handleTopBarScroll}
       style={{
         background: 'var(--bg)',
         color: 'var(--fg)',
         fontFamily: 'var(--sans)'
       }}
     >
-      {/* Dynamic Frosted Topbar */}
-      <div
-        style={{
-          position: 'sticky',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 'var(--topH, 56px)',
-          zIndex: 30,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderBottom: topBarProgress > 0.05 ? '0.5px solid var(--line)' : '0.5px solid transparent',
-          background: `rgba(11, 11, 13, ${(0.85 * topBarProgress).toFixed(3)})`,
-          backdropFilter: topBarProgress > 0.05 ? 'blur(22px) saturate(180%)' : 'none',
-          WebkitBackdropFilter: topBarProgress > 0.05 ? 'blur(22px) saturate(180%)' : 'none',
-          pointerEvents: 'none',
-          transition: 'border-color 0.2s'
-        }}
-      >
-        <div
-          style={{
-            fontSize: '17px',
-            fontWeight: 600,
-            opacity: topBarProgress,
-            transform: `translateY(${(10 * (1 - topBarProgress)).toFixed(1)}px)`,
-            transition: 'opacity 0.15s, transform 0.15s'
-          }}
-        >
-          Today
-        </div>
+      {/* Fading top bar (driven by --tp, no re-render on scroll) */}
+      <div className="topbar-fade" style={{ height: 'var(--topH)' }}>
+        <span>Today</span>
       </div>
 
       {/* Large Header Bar */}
@@ -152,10 +124,11 @@ export function TodayScreen({
         style={{
           maxWidth: 'var(--content-max)',
           margin: '0 auto',
-          padding: '10px var(--gutter, 20px) 4px',
+          padding: '8px var(--gutter, 20px) 4px',
           display: 'flex',
           alignItems: 'flex-start',
-          justifyContent: 'space-between'
+          justifyContent: 'space-between',
+          position: 'relative'
         }}
         className="lt"
       >
@@ -215,7 +188,7 @@ export function TodayScreen({
               setIsBellOpen(prev => !prev);
             }}
             aria-expanded={isBellOpen}
-            aria-label="Expiring saved words notification"
+            aria-label={expiringWord ? `${expiringWords.length} saved ${expiringWords.length === 1 ? 'word is' : 'words are'} about to expire` : 'Expiring saved words'}
             style={{
               position: 'relative',
               width: '36px',
@@ -287,20 +260,22 @@ export function TodayScreen({
             {avatarLetter}
           </button>
         </div>
+
+        {/* Bell Popover, anchored under the bell inside this header */}
+        <BellPopover
+          isOpen={isBellOpen}
+          onClose={() => setIsBellOpen(false)}
+          expiringWord={expiringWord}
+          expiringCount={expiringWords.length}
+          onPractice={(item) => onStartSession('practice-word', { wordData: item })}
+        />
       </header>
 
-      {/* Bell Popover */}
-      <BellPopover
-        isOpen={isBellOpen}
-        onClose={() => setIsBellOpen(false)}
-        expiringWord={expiringWord}
-        expiringCount={expiringWords.length}
-        onPractice={(item) => onStartSession('practice-word', { wordData: item })}
-      />
 
       {/* Main Content Layout: 2 Columns on Tablet & Laptop, 1 Column on Phone */}
       {isTablet || isLaptop ? (
         <div
+          className="today-cols"
           style={{
             maxWidth: 'var(--content-max)',
             margin: '0 auto',
@@ -319,6 +294,9 @@ export function TodayScreen({
               drillsRemaining={drillsRemaining}
               tuneUpLabel={tuneUpPillar?.label || 'Flow'}
               itemsDone={todayPlan?.itemsDone || 0}
+              totalItems={todayPlan?.totalItems || 0}
+              reviewsDone={todayPlan?.reviewsDone || 0}
+              wordWritten={!!todayPlan?.wordWritten}
               streak={displayStreak}
               highestStreak={highestStreak}
               activeDates={stats?.activeDates || []}
@@ -377,6 +355,9 @@ export function TodayScreen({
             drillsRemaining={drillsRemaining}
             tuneUpLabel={tuneUpPillar?.label || 'Flow'}
             itemsDone={todayPlan?.itemsDone || 0}
+              totalItems={todayPlan?.totalItems || 0}
+              reviewsDone={todayPlan?.reviewsDone || 0}
+              wordWritten={!!todayPlan?.wordWritten}
             streak={displayStreak}
             highestStreak={highestStreak}
             activeDates={stats?.activeDates || []}

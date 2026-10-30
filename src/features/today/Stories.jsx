@@ -53,7 +53,7 @@ export function Stories({
       title: hotSaved.word,
       definition: safeStr(hotSaved.definition || hotSaved.short),
       example: safeStr(hotSaved.example),
-      cta: 'Practise now · 3 sentences',
+      cta: 'Practice now · 3 sentences',
       actionType: 'practice-word',
       data: hotSaved
     });
@@ -147,7 +147,7 @@ export function Stories({
 
           return (
             <button
-              key={`${story.id}-${activationKey}`}
+              key={story.id}
               onClick={() => handleRingClick(idx)}
               style={{
                 flexShrink: 0,

@@ -1,13 +1,12 @@
 import React, { useState, useMemo } from 'react';
+import { useTopBarScroll } from '../../motion/useTopBarScroll';
 import { m } from 'framer-motion';
 import { useStats, useVault, useAnthology } from '../../data/DataProvider';
 import { useNav } from '../../app/NavStack';
 import Button from '../../ui/Button';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
-import { DrillPage } from './DrillPage';
-import { VaultPage } from './VaultPage';
-import { AnthologyPage } from './AnthologyPage';
+import { DrillPage, VaultPage, AnthologyPage } from '../lazyPages';
 import { useLayout } from '../../motion/useLayout';
 import { useTabActivation } from '../../motion/useTabActivation';
 import { calcCraftLevel } from '../../services/db';
@@ -47,7 +46,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
   const { isLaptop } = useLayout();
 
   const [selectedSkill, setSelectedSkill] = useState(0);
-  const [scrollTop, setScrollTop] = useState(0);
+  const handleTopBarScroll = useTopBarScroll();
   const [wigglingTier, setWigglingTier] = useState(null);
   const [barsFilled, setBarsFilled] = useState(false);
   const gridRef = React.useRef(null);
@@ -74,17 +73,15 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
     return () => ro.disconnect();
   }, [selectedSkill, activationKey]);
 
-  // Trigger skill progress bar fill and stagger on tab activation
+  // Fill the skill bars from empty on tab activation only; picking a skill
+  // must not drop all four bars back to zero.
   React.useEffect(() => {
     setBarsFilled(false);
     const timer = setTimeout(() => {
       setBarsFilled(true);
     }, 50);
     return () => clearTimeout(timer);
-  }, [activationKey, selectedSkill]);
-
-  // Frosted topbar interpolation: clamp((scrollTop - 20) / 34, 0, 1)
-  const topBarProgress = Math.min(1, Math.max(0, (scrollTop - 20) / 34));
+  }, [activationKey]);
 
   // Header: total craft XP across the four pillars (Studio's "Craft XP")
   const xp = totalCraftXp;
@@ -157,7 +154,8 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
               skillId: PILLAR_KEYS.indexOf(pillar),
               pillar,
               initialTier: 3,
-              mistake: m
+              mistake: m,
+              backLabel: 'Vault'
             },
             hideTab: true
           });
@@ -173,6 +171,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
       id: 'anthology',
       title: 'Anthology',
       component: AnthologyPage,
+      props: { backLabel: 'Practice' },
       hideTab: true
     });
   };
@@ -180,77 +179,47 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
   return (
     <div
       className="scroller"
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={handleTopBarScroll}
       style={{
         background: 'var(--bg)',
         color: 'var(--fg)',
         fontFamily: 'var(--sans)'
       }}
     >
-      {/* Frosted Topbar Interpolation */}
-      <div
-        style={{
-          position: 'sticky',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: '48px',
-          zIndex: 30,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          pointerEvents: topBarProgress > 0.1 ? 'auto' : 'none',
-          background: `rgba(22, 22, 24, ${topBarProgress * 0.85})`,
-          backdropFilter: topBarProgress > 0.05 ? 'blur(16px)' : 'none',
-          WebkitBackdropFilter: topBarProgress > 0.05 ? 'blur(16px)' : 'none',
-          borderBottom: `${topBarProgress * 0.5}px solid var(--line)`,
-          transition: 'border-bottom 0.2s ease'
-        }}
-      >
-        <span
-          style={{
-            fontSize: '17px',
-            fontWeight: 600,
-            letterSpacing: '-0.015em',
-            opacity: topBarProgress,
-            transform: `translate3d(0, ${(1 - topBarProgress) * 6}px, 0)`,
-            transition: 'opacity 0.2s var(--ease), transform 0.2s var(--ease)'
-          }}
-        >
-          Practice
-        </span>
+      {/* Fading top bar (driven by --tp, no re-render on scroll) */}
+      <div className="topbar-fade" style={{ height: 'var(--topH)' }}>
+        <span>Practice</span>
       </div>
 
       <div style={{ maxWidth: 'var(--content-max)', margin: '0 auto', padding: '0 var(--gutter, 16px)' }}>
         {/* Large Title Header */}
         <header
           style={{
-            padding: '16px 4px 8px',
+            padding: '8px 4px 8px',
             display: 'flex',
             alignItems: 'flex-start',
             justifyContent: 'space-between'
           }}
         >
           <div>
-            <div
+            <small
               style={{
                 fontSize: '13px',
-                fontWeight: 600,
-                color: 'var(--acc2)',
-                letterSpacing: '0.04em',
-                textTransform: 'uppercase',
-                marginBottom: '4px'
+                color: 'var(--mute)',
+                fontWeight: 500,
+                display: 'block',
+                marginBottom: '2px'
               }}
             >
               Writing practice
-            </div>
+            </small>
             <h1
               style={{
                 margin: 0,
                 fontSize: isLaptop ? '40px' : '34px',
                 fontWeight: 700,
-                letterSpacing: '-0.025em',
-                lineHeight: 1.1
+                letterSpacing: '-0.03em',
+                lineHeight: 1.08
               }}
             >
               Practice
@@ -271,7 +240,8 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
-              gap: '6px'
+              gap: '6px',
+              marginTop: '4px'
             }}
           >
             {xp} XP · {rank}
@@ -317,7 +287,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
         </h2>
 
         {/* 4-Skill Grid with Glide Highlight */}
-        <div ref={gridRef} key={`skills-${activationKey}`} className="skgrid" role="tablist" aria-label="Skill">
+        <div ref={gridRef} className="skgrid" role="tablist" aria-label="Skill">
           {hlPos.ready && (
             <m.span
               className="skhl"
@@ -365,7 +335,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
                   <i
                     style={{
                       width: barsFilled ? `${prog.pct}%` : '0%',
-                      transition: 'width 0.85s cubic-bezier(0.16, 1, 0.3, 1)'
+                      transition: 'width 0.85s cubic-bezier(0.32, 0.72, 0, 1)'
                     }}
                   />
                 </span>
@@ -387,7 +357,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
         </h2>
 
         {/* 4 Drill Tiers List */}
-        <ul key={`tiers-${activationKey}-${selectedSkill}`} className="tiers">
+        <ul key={`tiers-${selectedSkill}`} className="tiers">
           {TIER_NAMES.map((name, idx) => {
             const isUnlocked = unlocked[idx];
             const isWiggling = wigglingTier === idx;

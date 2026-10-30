@@ -17,6 +17,8 @@ import Done from './steps/Done';
 import WordDetailPage from '../words/WordDetailPage';
 import { useLayout } from '../../motion/useLayout';
 import { buildLocalQuestion, shuffleArray, nextReviewLabel } from './reviewQuestion';
+import { registerOpenSheet } from '../../ui/sheetState';
+import { EASE, springs } from '../../motion/springs';
 
 // Fields DataProvider derives for display only; never persist them.
 const DERIVED_FIELDS = ['expiresInDays', 'dueLabel'];
@@ -46,16 +48,10 @@ export function SessionOverlay({
 
   const targetWord = targetWordData?.word || '';
 
+  // AppShell remounts the overlay for every open, so each session starts
+  // from fresh state and a closing one keeps its content while it animates out.
   useEffect(() => {
-    if (!isOpen) {
-      // Reset while closed so the next open never paints a stale session
-      setStepIdx(0);
-      setResults([]);
-      setActiveWordDetail(null);
-      setQueue([]);
-      setQueueLoading(true);
-      return;
-    }
+    if (!isOpen) return;
 
     const uid = currentUser?.uid;
     if (!uid) {
@@ -121,17 +117,24 @@ export function SessionOverlay({
     return () => { cancelled = true; };
   }, [currentRecallWord?.id, currentRecallWord?.word, currentUser?.uid]);
 
-  // Global Escape key to end session
+  // While open, the session owns Escape (and hides app chrome below it)
+  useEffect(() => {
+    if (!isOpen) return;
+    return registerOpenSheet();
+  }, [isOpen]);
+
+  // Escape closes the word detail opened from Write first, then the session
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (activeWordDetail) setActiveWordDetail(null);
+      else onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, activeWordDetail]);
 
   // Calculate session weights
   const totalWeight = useMemo(() => {
@@ -207,18 +210,16 @@ export function SessionOverlay({
     setStepIdx(0);
   };
 
-  if (!isOpen) return null;
-
   const modeTitle = mode === 'reviews'
     ? 'Reviews only'
     : mode === 'practice-word'
-    ? 'Practise word'
+    ? 'Practice word'
     : mode === 'weak'
     ? 'Weak words'
     : 'Today’s session';
 
   const renderSessionContent = () => (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
       {/* Top Header Chrome */}
       <header
         style={{
@@ -226,9 +227,7 @@ export function SessionOverlay({
           display: 'flex',
           alignItems: 'center',
           gap: '12px',
-          background: 'rgba(6, 6, 7, 0.85)',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
+          background: 'rgba(6, 6, 7, 0.97)',
           borderBottom: '0.5px solid var(--line)',
           zIndex: 10
         }}
@@ -319,6 +318,10 @@ export function SessionOverlay({
       <main
         style={{
           flex: 1,
+          // Lets this area shrink to the screen and scroll, instead of
+          // growing with its content and being cut off at the bottom.
+          minHeight: 0,
+          overscrollBehavior: 'contain',
           overflowY: 'auto',
           WebkitOverflowScrolling: 'touch',
           display: 'flex',
@@ -330,15 +333,14 @@ export function SessionOverlay({
             <span className="spin" aria-label="Loading reviews" />
           </div>
         ) : (
-        <AnimatePresence mode="wait">
+        <>
+          {/* Steps are plain keyed elements with a CSS fade-in, so nothing can
+              hold up the next card. */}
           {currentStep.kind === 'recall' && (
-            <m.div
+            <div
               key={`recall-${stepIdx}`}
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.25 }}
-              style={{ flex: 1, display: 'flex', flexDirection: 'column' }}
+              className="step-enter"
+              style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column' }}
             >
               <Recall
                 key={currentStep.wordData?.id || stepIdx}
@@ -351,34 +353,28 @@ export function SessionOverlay({
                 onGrade={handleRecallGrade}
                 onNext={handleRecallNext}
               />
-            </m.div>
+            </div>
           )}
 
           {currentStep.kind === 'write' && (
-            <m.div
+            <div
               key={`write-${stepIdx}`}
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.25 }}
-              style={{ flex: 1, display: 'flex', flexDirection: 'column' }}
+              className="step-enter"
+              style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column' }}
             >
               <Write
                 wordData={currentStep.wordData}
                 onComplete={handleWriteComplete}
                 onOpenDetails={() => setActiveWordDetail(allWords.find(item => item.word === targetWord.toLowerCase()) || targetWordData)}
               />
-            </m.div>
+            </div>
           )}
 
           {currentStep.kind === 'done' && (
-            <m.div
+            <div
               key="done"
-              initial={{ opacity: 0, scale: 0.94 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.3 }}
-              style={{ flex: 1, display: 'flex', flexDirection: 'column' }}
+              className="step-enter"
+              style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column' }}
             >
               <Done
                 results={results}
@@ -392,27 +388,53 @@ export function SessionOverlay({
                   onGoToWords();
                 }}
               />
-            </m.div>
+            </div>
           )}
-        </AnimatePresence>
+        </>
         )}
       </main>
 
       {/* Embedded Word Detail Sub-Sheet if opened from Write */}
-      {activeWordDetail && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 90, background: 'var(--bg)' }}>
-          <WordDetailPage
-            word={activeWordDetail}
-            onBack={() => setActiveWordDetail(null)}
-          />
-        </div>
-      )}
+      <AnimatePresence>
+        {activeWordDetail && (
+          <m.div
+            key="word-detail"
+            initial={{ x: '100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '100%' }}
+            transition={springs.content}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 90,
+              background: 'var(--bg)',
+              overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              WebkitOverflowScrolling: 'touch'
+            }}
+          >
+            <WordDetailPage
+              word={activeWordDetail}
+              backLabel="Writing"
+              onBack={() => setActiveWordDetail(null)}
+            />
+          </m.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 
-  if (isLaptop) {
-    return (
-      <div
+  let overlay = null;
+  if (!isOpen) {
+    overlay = null;
+  } else if (isLaptop) {
+    overlay = (
+      <m.div
+        key="session"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.24, ease: EASE }}
         style={{
           position: 'fixed',
           inset: 0,
@@ -433,8 +455,8 @@ export function SessionOverlay({
         <m.div
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.96 }}
-          transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+          exit={{ opacity: 0, scale: 0.97 }}
+          transition={{ duration: 0.28, ease: EASE }}
           style={{
             width: '640px',
             height: 'min(760px, 90vh)',
@@ -485,16 +507,16 @@ export function SessionOverlay({
             <span style={{ padding: '2px 6px', background: 'var(--card2)', border: '1px solid var(--line)', borderRadius: '4px', fontSize: '11px' }}>Esc</span>
           </div>
         </aside>
-      </div>
+      </m.div>
     );
-  }
-
-  return (
+  } else {
+    overlay = (
     <m.div
-      initial={{ opacity: 0, scale: 0.96 }}
-      animate={{ opacity: 1, scale: 1 }}
-      exit={{ opacity: 0, scale: 0.96 }}
-      transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
+      key="session"
+      initial={{ opacity: 0, y: 24 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 24, transition: { duration: 0.22, ease: EASE } }}
+      transition={{ duration: 0.32, ease: EASE }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -510,6 +532,7 @@ export function SessionOverlay({
       <div
         style={{
           flex: 1,
+          minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
           width: '100%',
@@ -520,7 +543,10 @@ export function SessionOverlay({
         {renderSessionContent()}
       </div>
     </m.div>
-  );
+    );
+  }
+
+  return <AnimatePresence>{overlay}</AnimatePresence>;
 }
 
 export default SessionOverlay;

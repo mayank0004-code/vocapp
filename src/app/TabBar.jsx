@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { m } from 'framer-motion';
+import { m, useMotionValue, useTransform, animate } from 'framer-motion';
 import { springs, project, rubber, VelocityTracker } from '../motion/springs';
 import { haptics } from '../motion/haptics';
 
@@ -59,8 +59,20 @@ export function TabBar({
   const scrubStateRef = useRef(null);
   const vtRef = useRef(new VelocityTracker());
 
+  // Indicator position in tab units. It follows the finger continuously
+  // while scrubbing (rubber-banded past the ends) and springs to a tab after.
+  const pos = useMotionValue(activeTab);
+  const indicatorLeft = useTransform(pos, p => `calc(7px + ${p} * ((100% - 14px) / 4))`);
+  const posAnimRef = useRef(null);
+  const springTo = (idx, velocity = 0) => {
+    posAnimRef.current?.stop();
+    posAnimRef.current = animate(pos, idx, { ...springs.indicator, velocity });
+  };
+
   useEffect(() => {
     setScrubIndex(activeTab);
+    if (!scrubStateRef.current?.isDragging) springTo(activeTab);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
   const getPositionAt = (clientX) => {
@@ -74,7 +86,7 @@ export function TabBar({
     if (e.button > 0) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
-    } catch (_) {}
+    } catch { /* not capturable */ }
 
     vtRef.current.reset();
     vtRef.current.add(e.clientX);
@@ -107,6 +119,9 @@ export function TabBar({
     if (clampedPos < 0) clampedPos = -rubber(-clampedPos, 1, 0.5);
     else if (clampedPos > 3) clampedPos = 3 + rubber(clampedPos - 3, 1, 0.5);
 
+    posAnimRef.current?.stop();
+    pos.set(clampedPos);
+
     const targetIdx = Math.min(3, Math.max(0, Math.round(rawPos)));
     if (targetIdx !== scrubIndex) {
       setScrubIndex(targetIdx);
@@ -123,9 +138,10 @@ export function TabBar({
     if (state.isDragging) {
       setIsScrubbing(false);
       const velocity = vtRef.current.get().x / 80;
-      const projectedIdx = Math.min(3, Math.max(0, Math.round(scrubIndex + project(velocity, 0.99))));
+      const projectedIdx = Math.min(3, Math.max(0, Math.round(pos.get() + project(velocity, 0.99))));
       onTabChange(projectedIdx);
       setScrubIndex(projectedIdx);
+      springTo(projectedIdx, velocity);
     } else {
       const idx = Math.min(3, Math.max(0, Math.round(getPositionAt(e.clientX))));
       onTabChange(idx);
@@ -177,18 +193,19 @@ export function TabBar({
       {/* Gliding Indicator Pill */}
       <m.div
         animate={{
-          left: `calc(7px + ${activeIdx} * ((100% - 14px) / 4))`,
           scaleX: isScrubbing ? 1.05 : 1,
           scaleY: isScrubbing ? 1.12 : 1
         }}
         transition={springs.indicator}
         style={{
+          left: indicatorLeft,
           position: 'absolute',
           top: '7px',
           bottom: '7px',
           width: 'calc((100% - 14px) / 4)',
           borderRadius: '19px',
           background: isScrubbing ? 'rgba(124, 136, 255, 0.3)' : 'rgba(124, 136, 255, 0.17)',
+          transition: 'background 0.2s ease',
           pointerEvents: 'none'
         }}
         aria-hidden="true"
@@ -224,7 +241,7 @@ export function TabBar({
             <div
               style={{
                 transform: isActive ? 'translateY(-1px) scale(1.08)' : 'none',
-                transition: 'transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1)'
+                transition: 'transform 0.35s cubic-bezier(0.32, 0.72, 0, 1)'
               }}
             >
               {tab.icon}

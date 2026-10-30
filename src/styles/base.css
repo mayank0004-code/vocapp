@@ -40,6 +40,23 @@ button:disabled {
   cursor: default;
 }
 
+/* The app shell disables text selection; fields must stay editable and
+   selectable (iOS otherwise blocks the caret and paste menu). */
+input, textarea, [contenteditable] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Keyboard focus ring (pointer taps don't show it) */
+:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.inp:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: none;
+}
+
 .serif {
   font-family: var(--serif);
 }
@@ -74,7 +91,7 @@ button:disabled {
 }
 
 .rise {
-  animation: rise 0.55s var(--ease) both;
+  animation: rise 0.55s var(--ease) backwards;
   animation-delay: calc(var(--i, 0) * 40ms);
 }
 
@@ -90,7 +107,7 @@ button:disabled {
 }
 
 .fadein {
-  animation: fadein 0.35s var(--ease) both;
+  animation: fadein 0.35s var(--ease) backwards;
 }
 
 @keyframes shake {
@@ -156,7 +173,7 @@ button:disabled {
 }
 
 .ring-pop {
-  animation: ringPop 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ringPop 0.52s cubic-bezier(0.32, 0.72, 0, 1) backwards;
 }
 
 @keyframes barRise {
@@ -166,7 +183,7 @@ button:disabled {
 
 .bar-rise {
   transform-origin: bottom;
-  animation: barRise 0.4s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  animation: barRise 0.4s cubic-bezier(0.32, 0.72, 0, 1) backwards;
   animation-delay: calc(var(--bar-i, 0) * 45ms);
 }
 
@@ -217,9 +234,111 @@ button:disabled {
   }
 }
 
+/* Loading skeleton: <i> bars inside .skel shimmer while content loads */
+@keyframes shim {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+.skel i, .skel-bar {
+  display: block;
+  height: 16px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, #1E1E22 0%, #2C2C31 40%, #1E1E22 80%);
+  background-size: 300% 100%;
+  animation: shim 1.3s linear infinite;
+}
+
+/* Pronounce button: the bars bounce while the word is being spoken */
+@keyframes speakBar {
+  0%, 100% { transform: scaleY(0.45); }
+  50% { transform: scaleY(1); }
+}
+.speak.on i {
+  animation: speakBar 0.7s ease-in-out infinite;
+}
+.speak.on i:nth-child(2) { animation-delay: 0.12s; }
+.speak.on i:nth-child(3) { animation-delay: 0.24s; }
+.speak.on i:nth-child(4) { animation-delay: 0.36s; }
+
+/* Pushed-page nav bar: sits below the status bar / notch, translucent */
+.navbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: var(--topH);
+  padding: var(--sb) 12px 0;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  background: rgba(11, 11, 13, 0.82);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  border-bottom: 0.5px solid var(--line);
+}
+.navbar > :last-child {
+  justify-self: end;
+}
+.navbar .nav-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.back-btn {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: 0 8px 0 0;
+  color: var(--acc2);
+  font-size: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: opacity 0.2s;
+}
+.back-btn:active {
+  opacity: 0.55;
+}
+
+/* Content swap inside a flow (next drill, next review card): the new content
+   fades up in. Pure CSS on mount, so it can never block the next step. */
+@keyframes stepEnter {
+  from { opacity: 0; transform: translate3d(0, 10px, 0); }
+  to { opacity: 1; transform: none; }
+}
+.step-enter {
+  animation: stepEnter 0.32s cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+
 .card-cascade {
-  animation: cardCascade 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: cardCascade 0.35s cubic-bezier(0.32, 0.72, 0, 1) backwards;
   animation-delay: calc(var(--i, 0) * 25ms);
+}
+
+/* Today, 2-column layout: the grid's gutter already insets the cards, so
+   the phone margins would push them out of line with the title. */
+.today-cols .card {
+  margin: 0 !important;
+}
+.today-cols .stories {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+/* Story progress: the bar fills over the story's duration; its end event
+   advances to the next story. */
+@keyframes storyFill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.story-progress {
+  animation-name: storyFill;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
 }
 
 /* Reduced motion preference */
@@ -228,6 +347,10 @@ button:disabled {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  /* A timer, not decoration: it must keep its real length */
+  .story-progress {
+    animation-duration: 5s !important;
   }
 }
 
@@ -477,7 +600,7 @@ button:disabled {
   border: 2px dashed var(--org);
 }
 .cal.go i {
-  animation: cpop 0.45s var(--ease) both;
+  animation: cpop 0.45s var(--ease) backwards;
   animation-delay: calc(var(--i) * 12ms);
 }
 @media (min-width: 1024px) {
@@ -1028,14 +1151,47 @@ button:disabled {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.18s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0.18s;
+  transition: opacity 0.18s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s linear 0.18s;
 }
 
 .screen.on {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transition: opacity 0.22s cubic-bezier(0.2, 0, 0, 1), visibility 0s;
+  transition: opacity 0.22s cubic-bezier(0.32, 0.72, 0, 1), visibility 0s;
+}
+
+
+/* Fading top bar: opacity driven by --tp (0..1), set by useTopBarScroll */
+.topbar-fade {
+  position: sticky;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  padding-top: var(--sb);
+  background: rgba(11, 11, 13, calc(var(--tp, 0) * 0.82));
+  -webkit-backdrop-filter: blur(calc(var(--tp, 0) * 20px)) saturate(calc(100% + var(--tp, 0) * 80%));
+  backdrop-filter: blur(calc(var(--tp, 0) * 20px)) saturate(calc(100% + var(--tp, 0) * 80%));
+  border-bottom: 0.5px solid rgba(255, 255, 255, calc(var(--tp, 0) * 0.09));
+}
+.topbar-fade > * {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  opacity: var(--tp, 0);
+  transform: translate3d(0, calc((1 - var(--tp, 0)) * 6px), 0);
+}
+
+/* Bottom sheet height: dvh tracks the visible viewport on phones, where
+   vh also counts the area behind the browser's toolbars. */
+.sheet-panel {
+  max-height: 92vh;
+  max-height: 92dvh;
 }
 
 .scroller {

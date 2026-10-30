@@ -87,7 +87,7 @@ export function Write({
     }
     const target = word.toLowerCase().trim();
     const stem = target.endsWith('e') && target.length > 3 ? target.slice(0, -1) : target;
-    const wordRegex = new RegExp(`\\b${stem}`, 'i');
+    const wordRegex = new RegExp(`\\b${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
     if (target && !wordRegex.test(trimmedInput)) {
       triggerHaptic('error');
       setFeedback({ type: 'error', message: `Remember to include the word "${word}" in your sentence.` });
@@ -109,7 +109,9 @@ export function Write({
     try {
       const ev = await evaluateSentence(word, types[step - 1], trimmedInput, mistakePatterns, isRevision, diagnosedHabit);
 
-      await savePracticeResult(currentUser.uid, ev.isCorrect, ev.errorTags, {
+      // Logging runs in the background: a failed write must not turn a
+      // successful evaluation into an error for the user.
+      savePracticeResult(currentUser.uid, ev.isCorrect, ev.errorTags, {
         word,
         originalSentence: trimmedInput,
         reframedSentence: ev.reframedSentence || '',
@@ -119,7 +121,7 @@ export function Write({
         coachHint: ev.coachHint || '',
         habitKey: ev.habitKey || diagnosedHabit || 'other',
         isRevisionSuccess: isRevision && ev.isCorrect
-      });
+      }).catch(err => console.warn('Could not log practice result:', err));
 
       if (ev.isCorrect) {
         triggerHaptic('success');

@@ -51,16 +51,18 @@ export function Capture({
     setLoading(true);
     setWordData(null);
     setSearchMsg(null);
-    setSheetOpen(true);
     triggerHaptic('light');
     try {
       const typed = inputWord.trim();
+      // Check duplicates before opening the sheet, so a known word gets an
+      // inline note instead of a sheet that opens and snaps shut.
       const exists = await checkWordExists(currentUser.uid, typed);
       if (exists) {
-        setSheetOpen(false);
-        setSearchMsg({ type: 'error', text: `"${typed}" is already in your Dictionary.` });
+        triggerHaptic('error');
+        setSearchMsg({ type: 'error', text: `"${typed}" is already in your words.` });
         return;
       }
+      setSheetOpen(true);
       const data = await fetchWordBreakdown(typed, contextInput.trim());
       if (!data?.isValid) {
         setSheetOpen(false);
@@ -71,7 +73,7 @@ export function Capture({
         const correctedExists = await checkWordExists(currentUser.uid, data.word);
         if (correctedExists) {
           setSheetOpen(false);
-          setSearchMsg({ type: 'error', text: `Corrected to "${data.word}", which is already in your Dictionary.` });
+          setSearchMsg({ type: 'error', text: `Corrected to "${data.word}", which is already in your words.` });
           return;
         }
         setSearchMsg({ type: 'info', text: `Spelling corrected to "${data.word}".` });
@@ -87,27 +89,33 @@ export function Capture({
   };
 
   const resetCapture = () => {
+    // wordData is left in place so the sheet keeps its content while it
+    // animates out; the next lookup clears it.
     setSheetOpen(false);
-    setWordData(null);
     setInputWord('');
     setContextInput('');
   };
 
-  const handleSaveForLater = async () => {
-    if (!wordData || !currentUser?.uid) return;
-    try {
-      await savePendingWord(currentUser.uid, wordData);
-      const saved = wordData.word;
-      resetCapture();
-      setSearchMsg({ type: 'info', text: `"${saved}" saved for later.` });
-      triggerHaptic('success');
-      showToast(<span>Saved <em className="serif">{saved}</em> for 7 days</span>);
-    } catch {
-      setSearchMsg({ type: 'error', text: 'Failed to save.' });
-    }
+  // Optimistic: Firestore applies the write to the local cache at once (the
+  // Saved list updates immediately), but its promise only settles when the
+  // server acknowledges it, which never happens while offline.
+  const handleSaveForLater = () => {
+    // The sheet closes on the first tap, so a double-tap can't save twice.
+    if (!wordData || !currentUser?.uid || !sheetOpen) return;
+    const saved = wordData.word;
+    savePendingWord(currentUser.uid, wordData)
+      .catch(() => {
+        triggerHaptic('error');
+        showToast(<span>Couldn’t save <em className="serif">{saved}</em>. Try again.</span>);
+      });
+    resetCapture();
+    setSearchMsg(null);
+    triggerHaptic('success');
+    showToast(<span>Saved <em className="serif">{saved}</em> for 7 days</span>);
   };
 
   const handlePracticeNow = () => {
+    if (!sheetOpen) return;
     const data = wordData;
     resetCapture();
     onPractice(data);
@@ -227,7 +235,7 @@ export function Capture({
       </section>
 
       {/* Breakdown Sheet */}
-      <Sheet isOpen={sheetOpen} onClose={() => { setSheetOpen(false); setWordData(null); }}>
+      <Sheet isOpen={sheetOpen} onClose={() => setSheetOpen(false)}>
         {loading || !wordData ? (
           /* Shimmer Skeleton */
           <div
@@ -402,7 +410,7 @@ export function Capture({
               }}
             >
               <Button variant="pri" onClick={handlePracticeNow}>
-                Practise now · 3 sentences
+                Practice now · 3 sentences
               </Button>
               <Button variant="grey" onClick={handleSaveForLater}>
                 Save for later

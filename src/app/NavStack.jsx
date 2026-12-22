@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { m, AnimatePresence, PresenceContext } from 'framer-motion';
 import { springs } from '../motion/springs';
 import { getOpenSheetCount } from '../ui/sheetState';
+import { isLegalPath } from '../config/legal';
 import PageErrorBoundary from './PageErrorBoundary';
 
 const NavStackContext = createContext(null);
@@ -19,10 +20,17 @@ export function NavStackProvider({ children }) {
   // Set when pop() itself consumes a history entry, so the resulting
   // popstate isn't treated as a second "back".
   const skipNextPopStateRef = useRef(false);
+  const lastPathRef = useRef(typeof window !== 'undefined' ? window.location.pathname : '/');
 
   // Browser / OS back handling
   useEffect(() => {
     const handlePopState = () => {
+      const nextPath = typeof window !== 'undefined' ? window.location.pathname : '/';
+      if (isLegalPath(lastPathRef.current) || isLegalPath(nextPath)) {
+        lastPathRef.current = nextPath;
+        return;
+      }
+      lastPathRef.current = nextPath;
       if (skipNextPopStateRef.current) {
         skipNextPopStateRef.current = false;
         return;

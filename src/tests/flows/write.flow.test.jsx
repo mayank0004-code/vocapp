@@ -23,7 +23,8 @@ vi.mock('../../services/db', () => ({
 vi.mock('../../services/ai', () => ({
   evaluateSentence: vi.fn(async () => ({ isCorrect: true, feedback: 'Well phrased!', errorTags: [] })),
   generatePracticeHints: vi.fn(async () => null),
-  getPrefetchedPracticeHints: vi.fn(() => null)
+  getPrefetchedPracticeHints: vi.fn(() => null),
+  reportCachedItem: vi.fn(async () => ({ recorded: true, duplicate: false, status: 'active', flagCount: 1 })),
 }));
 vi.mock('../../firebase', () => ({ db: {}, auth: {}, app: {} }));
 const user = { uid: 'u1' };

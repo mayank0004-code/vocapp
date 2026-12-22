@@ -18,7 +18,9 @@ export function TodayScreen({
   isActive = true,
   onSwitchTab = () => {},
   onStartSession = () => {},
-  onSignOut = () => {}
+  onSignOut = () => {},
+  onOpenLegal = () => {},
+  onAccountDeleted = () => {}
 }) {
   const { activationKey } = useTabActivation(isActive);
   const { currentUser } = useData();
@@ -69,7 +71,7 @@ export function TodayScreen({
       id: 'settings-screen',
       title: 'Settings',
       component: SettingsPage,
-      props: { onSignOut, backLabel: 'Today' },
+      props: { onSignOut, onOpenLegal, onAccountDeleted, backLabel: 'Today' },
       hideTab: true
     });
   };

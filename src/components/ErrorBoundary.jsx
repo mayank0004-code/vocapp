@@ -1,4 +1,5 @@
 import React from 'react';
+import { reportError } from '../services/telemetry';
 
 export default class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -12,6 +13,10 @@ export default class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, errorInfo) {
     console.error("ErrorBoundary caught an error:", error, errorInfo);
+    reportError(error, {
+      source: 'ErrorBoundary',
+      componentStack: errorInfo?.componentStack
+    });
   }
 
   handleReset = () => {
@@ -71,7 +76,9 @@ export default class ErrorBoundary extends React.Component {
             lineHeight: 1.5,
             marginBottom: 'var(--sp-5, 20px)',
           }}>
-            {this.state.error?.message || "An error occurred while displaying this content."}
+            {import.meta.env.DEV
+              ? (this.state.error?.message || "An error occurred while displaying this content.")
+              : "An error occurred while displaying this content. Your saved words and progress are safe."}
           </p>
           <button
             className="btn btn-primary"

@@ -1429,5 +1429,84 @@ export function recordTodayProgress(userId, kind) {
   });
 }
 
+/**
+ * Exports all user-owned Firestore data as a structured JSON download.
+ * Redacts `fcmToken` and excludes global zero-PII caches & Admin-only reports.
+ */
+export async function exportAllUserData(userId) {
+  if (!userId) throw new Error('User ID is required to export data.');
+
+  const readCollection = async (name) => {
+    const snap = await getDocs(collection(db, 'users', userId, name));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  };
+
+  const [profileDocs, vocabulary, mistakes, anthology, questionBank, seenSnap] = await Promise.all([
+    readCollection('profile'),
+    readCollection('vocabulary'),
+    readCollection('mistakes'),
+    readCollection('anthology'),
+    readCollection('questionBank'),
+    getDoc(doc(db, 'users', userId, 'cacheState', 'seen')).catch(() => null)
+  ]);
+
+  const profile = {};
+  for (const docItem of profileDocs) {
+    const copy = { ...docItem };
+    if (docItem.id === 'settings' && copy.fcmToken) {
+      copy.fcmToken = '[redacted]';
+    }
+    delete copy.id;
+    profile[docItem.id] = copy;
+  }
+
+  const payload = {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    uid: userId,
+    note: 'Global shared AI caches and Admin-only report logs are excluded. Device push token (fcmToken) is redacted.',
+    profile,
+    vocabulary,
+    mistakes,
+    anthology,
+    questionBank,
+    cacheState: {
+      seen: seenSnap?.exists?.() ? seenSnap.data() : null
+    }
+  };
+
+  const json = JSON.stringify(payload, null, 2);
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const filename = `vocapp-export-${dateStr}.json`;
+
+  if (typeof navigator !== 'undefined' && typeof File === 'function') {
+    const file = new File([json], filename, { type: 'application/json' });
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: filename });
+        return { filename, wordCount: vocabulary.length, shared: true };
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          return { filename, wordCount: vocabulary.length, cancelled: true };
+        }
+        // Fall through to standard anchor download
+      }
+    }
+  }
+
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return { filename, wordCount: vocabulary.length, shared: false };
+}
+
 
 

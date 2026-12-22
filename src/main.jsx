@@ -2,6 +2,9 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
+import { initTelemetry } from './services/telemetry.js'
+
+initTelemetry()
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>

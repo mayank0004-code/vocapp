@@ -1,14 +1,19 @@
 import React, { useState, useEffect } from 'react';
+import { reauthenticateWithPopup } from 'firebase/auth';
+import { auth, provider } from '../../firebase';
 import { useEdgeBack } from '../../motion/useEdgeBack';
 import { useData, useSettings, useStats } from '../../data/DataProvider';
+import { deleteMyAccount } from '../../services/ai';
 import {
   enablePushNotifications,
   getUserSettings,
   resetCraftStats,
   resetMistakeInsights,
   getQuestionBank,
-  exportQuestionBankToExcel
+  exportQuestionBankToExcel,
+  exportAllUserData
 } from '../../services/db';
+import { LEGAL_PATHS, shouldInterceptLinkClick } from '../../config/legal';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
 import Button from '../../ui/Button';
@@ -63,7 +68,13 @@ const QUESTION_TYPE_LABELS = {
   'fill-in-the-blank': 'Fill in the blank'
 };
 
-export function SettingsPage({ onBack = () => {}, onSignOut = () => {}, backLabel = 'Back' }) {
+export function SettingsPage({
+  onBack = () => {},
+  onSignOut = () => {},
+  onOpenLegal = () => {},
+  onAccountDeleted = () => {},
+  backLabel = 'Back'
+}) {
   const containerRef = useEdgeBack({ onPop: onBack, enabled: true });
   const { currentUser } = useData();
   const { settings, updateSettings } = useSettings();
@@ -85,6 +96,12 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {}, backLabe
   const [resetBusy, setResetBusy] = useState(false);
   const [resetsDone, setResetsDone] = useState(new Set());
   const [isSignOutArmed, setIsSignOutArmed] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
+  const [exportAllMsg, setExportAllMsg] = useState('');
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   const uid = currentUser?.uid;
   const displayName = currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Your account';
@@ -228,6 +245,63 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {}, backLabe
       showToast('Couldn’t reset. Please try again.');
     } finally {
       setResetBusy(false);
+    }
+  };
+
+  const handleExportAllData = async () => {
+    if (!uid || exportingAll) return;
+    triggerHaptic('medium');
+    setExportingAll(true);
+    setExportAllMsg('');
+    try {
+      const res = await exportAllUserData(uid);
+      if (res?.cancelled) return;
+      const msg = res?.shared
+        ? `Ready to share (${res.wordCount} words)`
+        : `Saved ${res.filename} (${res.wordCount} words)`;
+      setExportAllMsg(msg);
+      showToast(msg);
+    } catch (err) {
+      console.error('Export all data failed:', err);
+      showToast('Couldn’t export your data. Please try again.');
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
+  const handleOpenLegalLink = (path) => (e) => {
+    if (!shouldInterceptLinkClick(e)) return;
+    e.preventDefault();
+    onOpenLegal(path);
+  };
+
+  const handleDeleteAccount = async () => {
+    if (deleteBusy || deleteConfirmText.trim().toUpperCase() !== 'DELETE') return;
+    if (!auth?.currentUser) {
+      setDeleteError('Please sign in again before deleting your account.');
+      return;
+    }
+    setDeleteBusy(true);
+    setDeleteError('');
+    try {
+      await reauthenticateWithPopup(auth.currentUser, provider);
+      // Force ID token refresh so server callable sees the fresh auth_time.
+      await auth.currentUser.getIdToken(true);
+      await deleteMyAccount();
+      triggerHaptic('error');
+      await onAccountDeleted();
+    } catch (err) {
+      const code = err?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setDeleteError('Verification cancelled. Your account was not deleted.');
+      } else if (code === 'auth/popup-blocked') {
+        setDeleteError('Pop-up blocked. Allow pop-ups for Vocapp, or sign out and sign back in and try again within 5 minutes.');
+      } else if (code === 'auth/user-mismatch') {
+        setDeleteError('Please verify using the same Google account you are currently signed in with.');
+      } else {
+        setDeleteError(String(err?.message || 'Could not delete account. Please try again.').replace(/^Firebase:\s*/i, ''));
+      }
+      setDeleteBusy(false);
     }
   };
 
@@ -549,8 +623,79 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {}, backLabe
           </p>
         </div>
 
+        {/* Privacy & Data Group */}
+        <div className="sgroup">
+          <span className="lab">Privacy &amp; data</span>
+          <div className="set">
+            <div className="col" style={{ gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', width: '100%' }}>
+                <div className="tx">
+                  <span>Download all my data</span>
+                  <small>Words, profile, mistakes, anthology &amp; question bank (JSON)</small>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={handleExportAllData}
+                  disabled={exportingAll || !uid}
+                  style={{
+                    width: 'auto',
+                    flexShrink: 0,
+                    background: 'var(--card2)',
+                    border: '1px solid var(--line)'
+                  }}
+                >
+                  {exportingAll ? 'Preparing…' : 'Export'}
+                </Button>
+              </div>
+              {exportAllMsg && (
+                <span className="msg fadein" style={{ fontSize: '12.5px', color: 'var(--ok)' }}>
+                  {exportAllMsg}
+                </span>
+              )}
+            </div>
+            <a
+              href={LEGAL_PATHS.privacy}
+              onClick={handleOpenLegalLink(LEGAL_PATHS.privacy)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                minHeight: '44px',
+                color: 'var(--fg)',
+                textDecoration: 'none',
+                fontSize: '15.5px'
+              }}
+            >
+              <span>Privacy Policy</span>
+              <span style={{ color: 'var(--mute)' }} aria-hidden="true">›</span>
+            </a>
+            <a
+              href={LEGAL_PATHS.terms}
+              onClick={handleOpenLegalLink(LEGAL_PATHS.terms)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                minHeight: '44px',
+                color: 'var(--fg)',
+                textDecoration: 'none',
+                fontSize: '15.5px'
+              }}
+            >
+              <span>Terms of Service</span>
+              <span style={{ color: 'var(--mute)' }} aria-hidden="true">›</span>
+            </a>
+          </div>
+          <p className="note">
+            Device push tokens are redacted from exports. Admin-only report logs are excluded.
+          </p>
+        </div>
+
         {/* Sign Out Group */}
-        <div className="sgroup" style={{ marginBottom: '24px' }}>
+        <div className="sgroup" style={{ marginBottom: '16px' }}>
           {!isSignOutArmed ? (
             <Button
               variant="ghost"
@@ -604,58 +749,97 @@ export function SettingsPage({ onBack = () => {}, onSignOut = () => {}, backLabe
           )}
         </div>
 
-        {/* About Section with Classic UI Fallback */}
-        <div style={{ marginTop: '32px' }}>
-          <div
-            style={{
-              fontSize: '12px',
-              fontWeight: 600,
-              color: 'var(--mute)',
-              textTransform: 'uppercase',
-              letterSpacing: '0.04em',
-              marginBottom: '8px'
-            }}
-          >
-            About
-          </div>
-          <div
-            style={{
-              background: 'var(--card)',
-              borderRadius: '16px',
-              border: '1px solid var(--line)',
-              padding: '16px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '12px'
-            }}
-          >
-            <div>
-              <div style={{ fontSize: '15px', fontWeight: 500, color: 'var(--fg)' }}>
-                Vocapp v2
-              </div>
-              <div style={{ fontSize: '12.5px', color: 'var(--mute)' }}>
-                Switch back to classic interface
-              </div>
-            </div>
+        {/* Danger Zone: Delete Account */}
+        <div className="sgroup" style={{ marginBottom: '24px' }}>
+          {!isDeleteOpen ? (
             <Button
-              size="sm"
               variant="ghost"
               onClick={() => {
-                if (window.confirm('Switch back to the classic interface? You can return anytime with the "Updated UI" button.')) {
-                  localStorage.setItem('vocapp.ui', 'v1');
-                  window.location.search = '?ui=v1';
-                }
+                triggerHaptic('medium');
+                setDeleteError('');
+                setDeleteConfirmText('');
+                setIsDeleteOpen(true);
               }}
               style={{
-                background: 'var(--card2)',
-                border: '1px solid var(--line)',
-                flexShrink: 0
+                width: '100%',
+                color: 'var(--bad)',
+                background: 'transparent',
+                border: '1px solid rgba(255, 107, 107, 0.28)'
               }}
             >
-              Classic UI
+              Delete account
             </Button>
-          </div>
+          ) : (
+            <div
+              className="fadein"
+              style={{
+                padding: '16px',
+                borderRadius: '16px',
+                background: 'var(--badbg)',
+                border: '1px solid rgba(255, 107, 107, 0.28)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px'
+              }}
+            >
+              <p style={{ margin: 0, fontSize: '14.5px', lineHeight: 1.45, color: 'var(--bad)', fontWeight: 500 }}>
+                Permanently delete your account, all saved words, sentences, mistakes, anthology, question bank, and stats? This cannot be undone.
+              </p>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '13px', color: 'var(--fg2)' }}>
+                <span>Type <strong>DELETE</strong> to confirm</span>
+                <input
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  disabled={deleteBusy}
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="DELETE"
+                  aria-label="Type DELETE to confirm account deletion"
+                  style={{
+                    width: '100%',
+                    height: '42px',
+                    borderRadius: '10px',
+                    background: 'var(--card)',
+                    border: '1px solid var(--line)',
+                    color: 'var(--fg)',
+                    padding: '0 12px',
+                    fontSize: '15px'
+                  }}
+                />
+              </label>
+              {deleteError && (
+                <p role="alert" style={{ margin: 0, fontSize: '13px', color: 'var(--bad)' }}>
+                  {deleteError}
+                </p>
+              )}
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={deleteBusy}
+                  onClick={() => {
+                    setIsDeleteOpen(false);
+                    setDeleteConfirmText('');
+                    setDeleteError('');
+                  }}
+                  style={{ flex: 1, background: 'var(--card)' }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={deleteBusy || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+                  onClick={handleDeleteAccount}
+                  style={{ flex: 1 }}
+                >
+                  {deleteBusy ? 'Deleting…' : 'Delete forever'}
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
 
         <p className="foot" style={{ marginBottom: '16px', marginTop: '24px' }}>

@@ -3,6 +3,7 @@ import { useEdgeBack } from '../../motion/useEdgeBack';
 import StrengthBars from '../../ui/StrengthBars';
 import Button from '../../ui/Button';
 import NavBar from '../../ui/NavBar';
+import ReportIssueButton from '../../ui/ReportIssueButton';
 import { showToast } from '../../ui/Toast';
 import { deleteLearnedWord, deletePendingWord, restorePendingWord } from '../../services/db';
 import { useData } from '../../data/DataProvider';
@@ -343,6 +344,11 @@ export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = f
               </div>
             </div>
           )}
+          <ReportIssueButton
+            cacheRef={word?.cacheRef}
+            label="Spot an issue with this definition?"
+            style={{ marginTop: '8px' }}
+          />
         </div>
       </div>
     </div>

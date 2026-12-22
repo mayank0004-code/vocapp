@@ -16,6 +16,7 @@ import {
 import { generateCraftExercise, evaluateCraftSubmission } from '../../services/ai';
 import Button from '../../ui/Button';
 import NavBar from '../../ui/NavBar';
+import ReportIssueButton from '../../ui/ReportIssueButton';
 import { triggerHaptic } from '../../motion/haptics';
 import { showToast } from '../../ui/Toast';
 import { springs } from '../../motion/springs';
@@ -2121,6 +2122,11 @@ export function DrillPage({
                     </m.div>
                   )}
                 </AnimatePresence>
+                <ReportIssueButton
+                  cacheRef={currentExercise?.cacheRef}
+                  label="Report this exercise"
+                  style={{ marginTop: '4px' }}
+                />
               </>
             )}
           </div>

@@ -1801,3 +1801,60 @@ exports.reportCachedItem = onCall({ cors: true, memory: "256MiB", maxInstances: 
 
   return { recorded: true, duplicate: false, ...outcome };
 });
+
+/* ── Self-Serve Account Deletion (GDPR/DPDP Ready) ───────── */
+exports.deleteMyAccount = onCall(
+  { cors: true, memory: "512MiB", maxInstances: 5, timeoutSeconds: 120 },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError('unauthenticated', 'You must be signed in to delete your account.');
+    }
+
+    const MAX_AUTH_AGE_SEC = 5 * 60;
+    const authTime = Number(request.auth.token?.auth_time || 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!authTime || nowSec - authTime > MAX_AUTH_AGE_SEC) {
+      throw new HttpsError(
+        'failed-precondition',
+        'For security, please sign in again before deleting your account.'
+      );
+    }
+
+    const uid = request.auth.uid;
+    const db = admin.firestore();
+
+    // 1. Recursively remove users/{uid} and all subcollections (vocabulary, profile, mistakes, anthology, questionBank, cacheState)
+    await db.recursiveDelete(db.collection('users').doc(uid));
+
+    // 2. Anonymize cache_reports rows filed by this user (preserve aggregate moderation trail, clear UID & note)
+    const reportsSnap = await db
+      .collection(CACHE_COLLECTIONS.reports)
+      .where('reporterUid', '==', uid)
+      .get();
+
+    if (!reportsSnap.empty) {
+      const docs = reportsSnap.docs;
+      const CHUNK = 450;
+      for (let i = 0; i < docs.length; i += CHUNK) {
+        const batch = db.batch();
+        for (const reportDoc of docs.slice(i, i + CHUNK)) {
+          batch.set(
+            reportDoc.ref,
+            { reporterUid: null, note: '' },
+            { merge: true }
+          );
+        }
+        await batch.commit();
+      }
+    }
+
+    // 3. Delete Firebase Auth account (idempotent if already deleted on a retry)
+    try {
+      await admin.auth().deleteUser(uid);
+    } catch (err) {
+      if (err?.code !== 'auth/user-not-found') throw err;
+    }
+
+    return { deleted: true };
+  }
+);

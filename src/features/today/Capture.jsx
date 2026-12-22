@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import Sheet from '../../ui/Sheet';
 import Button from '../../ui/Button';
+import ReportIssueButton from '../../ui/ReportIssueButton';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
 import { fetchWordBreakdown, prefetchPracticeHints } from '../../services/ai';
@@ -586,6 +587,10 @@ export function Capture({
               <Button variant="grey" onClick={handleSaveForLater}>
                 Save for later
               </Button>
+              <ReportIssueButton
+                cacheRef={wordData.cacheRef}
+                label="Spot an issue with this definition?"
+              />
             </div>
           </div>
         )}

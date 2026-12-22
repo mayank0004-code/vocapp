@@ -11,6 +11,7 @@ vi.mock('../../services/ai', () => ({
     return { type: 'spot-and-fix', word, clunkySentence: `Clunky number ${n}.`, options: [`Option A${n}`, `Option B${n}`, `Option C${n}`], correctIndex: 0, explanation: `Because ${n}.` };
   }),
   evaluateCraftSubmission: vi.fn(),
+  reportCachedItem: vi.fn(async () => ({ recorded: true, duplicate: false, status: 'active', flagCount: 1 })),
 }));
 vi.mock('../../services/db', async (orig) => {
   const real = await orig();

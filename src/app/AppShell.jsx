@@ -15,7 +15,7 @@ import { useLayout } from '../motion/useLayout';
 import '../styles/tokens.css';
 import '../styles/base.css';
 
-function ShellContent({ currentUser, logout }) {
+function ShellContent({ currentUser, logout, onOpenLegal = () => {}, onAccountDeleted = () => {} }) {
   const [activeTab, setActiveTab] = useState(0); // 0: Today, 1: Practice, 2: Words, 3: Progress
   const [sessionConfig, setSessionConfig] = useState({ isOpen: false, mode: 'full', payload: {} });
   const { isTabBarHidden, hasPushed, push } = useNav();
@@ -145,7 +145,7 @@ function ShellContent({ currentUser, logout }) {
                   id: 'settings-screen',
                   title: 'Settings',
                   component: SettingsPage,
-                  props: { onSignOut: logout },
+                  props: { onSignOut: logout, onOpenLegal, onAccountDeleted },
                   hideTab: true
                 })
               }
@@ -251,6 +251,8 @@ function ShellContent({ currentUser, logout }) {
               onSwitchTab={setActiveTab}
               onStartSession={handleStartSession}
               onSignOut={logout}
+              onOpenLegal={onOpenLegal}
+              onAccountDeleted={onAccountDeleted}
             />
           </FreezeData>
         </div>
@@ -344,12 +346,17 @@ function ShellContent({ currentUser, logout }) {
   );
 }
 
-export default function AppShell({ currentUser, logout }) {
+export default function AppShell({ currentUser, logout, onOpenLegal = () => {}, onAccountDeleted = () => {} }) {
   return (
     <LazyMotion features={domMax}>
       <DataProvider currentUser={currentUser}>
         <NavStackProvider>
-          <ShellContent currentUser={currentUser} logout={logout} />
+          <ShellContent
+            currentUser={currentUser}
+            logout={logout}
+            onOpenLegal={onOpenLegal}
+            onAccountDeleted={onAccountDeleted}
+          />
         </NavStackProvider>
       </DataProvider>
     </LazyMotion>

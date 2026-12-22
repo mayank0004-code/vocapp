@@ -1,5 +1,6 @@
 import React from 'react';
 import Button from '../ui/Button';
+import { reportError } from '../services/telemetry';
 
 // A page that fails to load (or crashes while rendering) shows a recoverable
 // screen inside its own slot instead of replacing the whole app. A missing
@@ -21,6 +22,11 @@ export default class PageErrorBoundary extends React.Component {
 
   componentDidCatch(error, info) {
     console.error('Page failed to render:', error, info);
+    reportError(error, {
+      source: 'PageErrorBoundary',
+      level: isChunkLoadError(error) ? 'info' : 'error',
+      componentStack: info?.componentStack
+    });
   }
 
   render() {

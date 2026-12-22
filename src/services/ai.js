@@ -76,6 +76,21 @@ export const reportCachedItem = async (targetCollection, targetDocId, reason = '
   }
 };
 
+export const deleteMyAccount = async () => {
+  try {
+    const fn = httpsCallable(functions, 'deleteMyAccount', { timeout: 120000 });
+    const result = await fn({});
+    return result.data;
+  } catch (error) {
+    console.error("Error calling deleteMyAccount:", error);
+    throw error;
+  }
+};
+
+export const clearPracticeHintsCache = () => {
+  practiceHintsPrefetchCache.clear();
+};
+
 export const evaluateCraftSubmission = async (pillar, tier, word, challengePrompt, submission, attemptNumber = 1, userLevel = 1, samplePolished = '') => {
   try {
     const fn = httpsCallable(functions, 'evaluateCraftSubmission', { timeout: 45000 });

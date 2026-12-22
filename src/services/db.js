@@ -179,19 +179,28 @@ export async function getAllWords(userId) {
   }
 }
 
+// Option B milestone ladder: 1 -> 3 -> 7 -> 14 -> 25 -> 40 -> 60 -> 90 (cap)
+export const SRS_INTERVAL_MILESTONES = [1, 3, 7, 14, 25, 40, 60, 90];
+
+export function getNextSRSInterval(currentInterval, isCorrect) {
+  if (!isCorrect) return 1;
+  const curr = Number.isFinite(currentInterval) && currentInterval >= 1 ? currentInterval : 1;
+  if (curr < 3) return 3;
+  if (curr < 7) return 7;
+  if (curr < 14) return 14;
+  if (curr < 25) return 25;
+  if (curr < 40) return 40;
+  if (curr < 60) return 60;
+  return 90; // Capped at 90 days maximum
+}
+
 export async function updateWordSRS(userId, wordId, isCorrect, currentInterval) {
   try {
     const wordRef = doc(db, 'users', userId, 'vocabulary', wordId);
     
-    let newInterval = 1;
     // A word missing its interval would otherwise compute NaN and never be due again.
     if (!Number.isFinite(currentInterval) || currentInterval < 1) currentInterval = 1;
-    if (isCorrect) {
-      if (currentInterval === 1) newInterval = 3;
-      else if (currentInterval === 3) newInterval = 7;
-      else if (currentInterval === 7) newInterval = 14;
-      else newInterval = currentInterval * 2;
-    }
+    const newInterval = getNextSRSInterval(currentInterval, isCorrect);
     
     const nextReviewDate = new Date();
     nextReviewDate.setDate(nextReviewDate.getDate() + newInterval);
@@ -206,6 +215,40 @@ export async function updateWordSRS(userId, wordId, isCorrect, currentInterval) 
   } catch (error) {
     console.error("Error updating word SRS:", error);
     throw error;
+  }
+}
+
+/**
+ * Self-heals words previously pushed to overshooting intervals (~50-60+ days)
+ * under the legacy x2 rule when they should have stopped at the 40-day milestone.
+ */
+export async function healOvershotIntervals(userId, words) {
+  if (!userId || !Array.isArray(words) || words.length === 0) return;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+
+  for (const word of words) {
+    if (word.id && typeof word.interval === 'number' && word.interval > 40 && word.interval <= 65) {
+      const msLeft = (word.nextReviewDate || 0) - now;
+      const daysLeft = Math.round(msLeft / DAY_MS);
+
+      // If scheduled far out (> 40 days remaining from a recent review)
+      if (daysLeft > 40) {
+        try {
+          const wordRef = doc(db, 'users', userId, 'vocabulary', word.id);
+          const adjustedDate = new Date();
+          adjustedDate.setDate(adjustedDate.getDate() + 40);
+
+          await setDoc(wordRef, {
+            interval: 40,
+            nextReviewDate: adjustedDate.getTime()
+          }, { merge: true });
+          console.info(`[SRS Heal] Adjusted "${word.word || word.id}" from interval ${word.interval} (${daysLeft}d left) -> 40d`);
+        } catch (err) {
+          console.warn(`[SRS Heal] Failed to adjust word ${word.id}:`, err);
+        }
+      }
+    }
   }
 }
 
@@ -431,99 +474,122 @@ export async function getStyleProfile(userId) {
   }
 }
 
-export async function recordDailyActivity(userId) {
-  try {
-    const statsRef = doc(db, 'users', userId, 'profile', 'stats');
-    const snap = await getDoc(statsRef);
-    const data = snap.exists() ? snap.data() : {};
+const statsWriteQueues = new Map();
 
-    const now = new Date();
-    const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
-    
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    const yesterdayStr = yesterday.getFullYear() + '-' + String(yesterday.getMonth() + 1).padStart(2, '0') + '-' + String(yesterday.getDate()).padStart(2, '0');
-
-    const lastDate = data.lastPracticedDate || null;
-    let currentStreak = data.currentStreak || 0;
-
-    if (lastDate === todayStr) {
-      // Already recorded activity for today; ensure today is in activeDates
-      await setDoc(statsRef, {
-        activeDates: arrayUnion(todayStr),
-      }, { merge: true });
-      return;
+function enqueueStatsTask(userId, task) {
+  if (!userId) return Promise.resolve();
+  const prev = statsWriteQueues.get(userId) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  statsWriteQueues.set(userId, next);
+  next.finally(() => {
+    if (statsWriteQueues.get(userId) === next) {
+      statsWriteQueues.delete(userId);
     }
-
-    if (lastDate === yesterdayStr) {
-      currentStreak = (currentStreak || 0) + 1;
-    } else {
-      currentStreak = 1;
-    }
-
-    const highestStreak = Math.max(data.highestStreak || 0, currentStreak);
-
-    await setDoc(statsRef, {
-      lastPracticedDate: todayStr,
-      currentStreak: currentStreak,
-      highestStreak: highestStreak,
-      activeDates: arrayUnion(todayStr),
-    }, { merge: true });
-  } catch (error) {
-    console.error("Error recording daily activity:", error);
-  }
+  });
+  return next;
 }
 
-export async function recordReviewResult(userId, isCorrect, currentLevel) {
-  if (!userId) return;
-  try {
-    const statsRef = doc(db, 'users', userId, 'profile', 'stats');
-    const snap = await getDoc(statsRef);
-    const stats = snap.exists() ? snap.data() : {};
+function formatLocalDate(d = new Date()) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
 
-    const prevReviews = Array.isArray(stats.recentReviews) ? stats.recentReviews : [];
-    const newEntry = {
-      isCorrect: !!isCorrect,
-      level: Math.min(5, Math.max(1, parseInt(currentLevel, 10) || 1)),
-      timestamp: Date.now()
-    };
+export function recordDailyActivity(userId) {
+  return enqueueStatsTask(userId, async () => {
+    try {
+      const statsRef = doc(db, 'users', userId, 'profile', 'stats');
+      const snap = await getDoc(statsRef);
+      const data = snap.exists() ? snap.data() : {};
 
-    // Maintain a rolling window of the last 20 review outcomes
-    const updatedReviews = [...prevReviews.slice(-19), newEntry];
+      const now = new Date();
+      const todayStr = formatLocalDate(now);
 
-    // Check if auto-adjust is enabled
-    const settings = await getUserSettings(userId);
-    let newLevel = Math.min(5, Math.max(1, parseInt(settings.englishLevel, 10) || currentLevel || 1));
+      const yesterday = new Date(now);
+      yesterday.setDate(now.getDate() - 1);
+      const yesterdayStr = formatLocalDate(yesterday);
 
-    if (settings.autoAdjustLevel !== false && updatedReviews.length >= 15) {
-      // Calculate accuracy at the current level
-      const currentLevelReviews = updatedReviews.filter(r => r.level === newLevel);
-      if (currentLevelReviews.length >= 12) {
-        const correctCount = currentLevelReviews.filter(r => r.isCorrect).length;
-        const accuracy = correctCount / currentLevelReviews.length;
+      const lastDate = data.lastPracticedDate || null;
+      let currentStreak = data.currentStreak || 0;
 
-        // Hysteresis: >= 85% promote, < 55% demote
-        if (accuracy >= 0.85 && newLevel < 5) {
-          newLevel = newLevel + 1;
-          await saveUserSettings(userId, { englishLevel: newLevel });
-        } else if (accuracy < 0.55 && newLevel > 1) {
-          newLevel = newLevel - 1;
-          await saveUserSettings(userId, { englishLevel: newLevel });
+      if (lastDate === todayStr) {
+        // Already recorded activity for today; ensure today is in activeDates
+        await setDoc(statsRef, {
+          activeDates: arrayUnion(todayStr),
+        }, { merge: true });
+        return;
+      }
+
+      if (lastDate === yesterdayStr) {
+        currentStreak = (currentStreak || 0) + 1;
+      } else {
+        currentStreak = 1;
+      }
+
+      const highestStreak = Math.max(data.highestStreak || 0, currentStreak);
+
+      await setDoc(statsRef, {
+        lastPracticedDate: todayStr,
+        currentStreak: currentStreak,
+        highestStreak: highestStreak,
+        activeDates: arrayUnion(todayStr),
+      }, { merge: true });
+    } catch (error) {
+      console.error("Error recording daily activity:", error);
+    }
+  });
+}
+
+export function recordReviewResult(userId, isCorrect, currentLevel) {
+  if (!userId) return Promise.resolve();
+  return enqueueStatsTask(userId, async () => {
+    try {
+      const statsRef = doc(db, 'users', userId, 'profile', 'stats');
+      const snap = await getDoc(statsRef);
+      const stats = snap.exists() ? snap.data() : {};
+
+      const prevReviews = Array.isArray(stats.recentReviews) ? stats.recentReviews : [];
+      const newEntry = {
+        isCorrect: !!isCorrect,
+        level: Math.min(5, Math.max(1, parseInt(currentLevel, 10) || 1)),
+        timestamp: Date.now()
+      };
+
+      // Maintain a rolling window of the last 20 review outcomes
+      const updatedReviews = [...prevReviews.slice(-19), newEntry];
+
+      // Check if auto-adjust is enabled
+      const settings = await getUserSettings(userId);
+      let newLevel = Math.min(5, Math.max(1, parseInt(settings.englishLevel, 10) || currentLevel || 1));
+
+      if (settings.autoAdjustLevel !== false && updatedReviews.length >= 15) {
+        // Calculate accuracy at the current level
+        const currentLevelReviews = updatedReviews.filter(r => r.level === newLevel);
+        if (currentLevelReviews.length >= 12) {
+          const correctCount = currentLevelReviews.filter(r => r.isCorrect).length;
+          const accuracy = correctCount / currentLevelReviews.length;
+
+          // Hysteresis: >= 85% promote, < 55% demote
+          if (accuracy >= 0.85 && newLevel < 5) {
+            newLevel = newLevel + 1;
+            await saveUserSettings(userId, { englishLevel: newLevel });
+          } else if (accuracy < 0.55 && newLevel > 1) {
+            newLevel = newLevel - 1;
+            await saveUserSettings(userId, { englishLevel: newLevel });
+          }
         }
       }
+
+      await setDoc(statsRef, {
+        recentReviews: updatedReviews,
+        totalReviews: increment(1),
+        correctReviews: isCorrect ? increment(1) : increment(0),
+        lastReviewDate: new Date().toISOString()
+      }, { merge: true });
+
+      return newLevel;
+    } catch (error) {
+      console.error("Error recording review result:", error);
     }
-
-    await setDoc(statsRef, {
-      recentReviews: updatedReviews,
-      totalReviews: increment(1),
-      correctReviews: isCorrect ? increment(1) : increment(0),
-      lastReviewDate: new Date().toISOString()
-    }, { merge: true });
-
-    return newLevel;
-  } catch (error) {
-    console.error("Error recording review result:", error);
-  }
+  });
 }
 
 export async function savePracticeResult(userId, isCorrect, errorTags, mistakeData = null) {
@@ -1327,39 +1393,40 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
-export async function recordTodayProgress(userId, kind) {
-  if (!userId) return;
-  try {
-    const now = new Date();
-    const todayStr = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
-    const statsRef = doc(db, 'users', userId, 'profile', 'stats');
-    const snap = await getDoc(statsRef);
-    const data = snap.exists() ? snap.data() : {};
+export function recordTodayProgress(userId, kind) {
+  if (!userId) return Promise.resolve();
+  return enqueueStatsTask(userId, async () => {
+    try {
+      const todayStr = formatLocalDate(new Date());
+      const statsRef = doc(db, 'users', userId, 'profile', 'stats');
+      const snap = await getDoc(statsRef);
+      const data = snap.exists() ? snap.data() : {};
 
-    let today = data.today && data.today.date === todayStr ? { ...data.today } : {
-      date: todayStr,
-      reviewsDone: 0,
-      drillsDone: 0,
-      wordWritten: false
-    };
+      const today = data.today && data.today.date === todayStr ? { ...data.today } : {
+        date: todayStr,
+        reviewsDone: 0,
+        drillsDone: 0,
+        wordWritten: false
+      };
 
-    if (kind === 'review') {
-      today.reviewsDone = (today.reviewsDone || 0) + 1;
-    } else if (kind === 'drill') {
-      today.drillsDone = (today.drillsDone || 0) + 1;
-    } else if (kind === 'word') {
-      today.wordWritten = true;
+      if (kind === 'review') {
+        today.reviewsDone = (today.reviewsDone || 0) + 1;
+      } else if (kind === 'drill') {
+        today.drillsDone = (today.drillsDone || 0) + 1;
+      } else if (kind === 'word') {
+        today.wordWritten = true;
+      }
+
+      // Never write lastPracticedDate here: recordDailyActivity owns it, and
+      // setting it first would make the streak update skip today.
+      await setDoc(statsRef, {
+        today,
+        activeDates: arrayUnion(todayStr)
+      }, { merge: true });
+    } catch (error) {
+      console.error("Error recording today progress:", error);
     }
-
-    // Never write lastPracticedDate here: recordDailyActivity owns it, and
-    // setting it first would make the streak update skip today.
-    await setDoc(statsRef, {
-      today,
-      activeDates: arrayUnion(todayStr)
-    }, { merge: true });
-  } catch (error) {
-    console.error("Error recording today progress:", error);
-  }
+  });
 }
 
 

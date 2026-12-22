@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import StoriesViewer from './StoriesViewer';
 import { formatWhen, expiryPhrase } from './when';
 import { safeStr } from '../words/wordFormat';
+import { isRehabilitableMistake } from '../practice/craft';
 
 export function Stories({
   dueWords = [],
@@ -81,7 +82,7 @@ export function Stories({
   }
 
   // 3. Vault slip (vault is ordered newest first)
-  const openSlip = vaultSlips.find(m => !m.isRedeemed && !m.fixed);
+  const openSlip = vaultSlips.find(isRehabilitableMistake) || vaultSlips.find(m => !m.isRedeemed && !m.fixed);
   if (openSlip) {
     const slipWhen = formatWhen(openSlip.timestamp);
     stories.push({

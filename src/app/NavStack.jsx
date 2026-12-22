@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, Suspense } from 'react';
-import { m, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence, PresenceContext } from 'framer-motion';
 import { springs } from '../motion/springs';
 import { getOpenSheetCount } from '../ui/sheetState';
 import PageErrorBoundary from './PageErrorBoundary';
@@ -134,6 +134,8 @@ export function NavPagesLayer() {
             exit="exit"
             transition={springs.content}
             data-nav-page=""
+            inert={!isTop ? true : undefined}
+            aria-hidden={!isTop}
             style={{
               position: 'absolute',
               inset: 0,
@@ -148,11 +150,13 @@ export function NavPagesLayer() {
               paddingBottom: page.hideTab ? '40px' : '96px'
             }}
           >
-            <PageErrorBoundary onBack={() => pop(undefined, page)}>
-              <Suspense fallback={<PageLoading />}>
-                <Component {...page.props} onBack={(opts) => pop(opts, page)} />
-              </Suspense>
-            </PageErrorBoundary>
+            <PresenceContext.Provider value={null}>
+              <PageErrorBoundary onBack={() => pop(undefined, page)}>
+                <Suspense fallback={<PageLoading />}>
+                  <Component {...page.props} onBack={(opts) => pop(opts, page)} />
+                </Suspense>
+              </PageErrorBoundary>
+            </PresenceContext.Provider>
           </m.div>
         );
       })}

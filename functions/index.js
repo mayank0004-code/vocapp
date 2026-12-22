@@ -1,7 +1,68 @@
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { onSchedule } = require('firebase-functions/v2/scheduler');
 const admin = require('firebase-admin');
+const { FieldValue } = require('firebase-admin/firestore');
 admin.initializeApp();
+
+const {
+  MODEL_NAME,
+  POOL_CAPS,
+  CACHE_COLLECTIONS,
+  REPORTABLE_COLLECTIONS,
+  ALLOWED_PILLARS,
+  SAFE_LEGACY_TYPES,
+  ALL_EXERCISE_TYPE_SET,
+  ALLOWED_REPORT_REASONS,
+  FLAG_THRESHOLDS,
+  INPUT_LIMITS
+} = require('./cache/constants');
+const {
+  normalizeSpellingVariant,
+  normalizeComparableSentence,
+  normalizeLookupKey,
+  sanitizeTextInput,
+  sanitizeDictionaryWords,
+  isDeterministicSpellingAlias,
+  buildClozePoolKey,
+  buildExercisePoolKey,
+  buildHintsKey,
+  containsTargetWord,
+  sanitizeHintSentence,
+  hasForbiddenTargetLeak,
+  findUsedDictionaryWords,
+  countWords
+} = require('./cache/keys');
+const { caches, evictFromCaches } = require('./cache/lru');
+const { singleFlight } = require('./cache/singleFlight');
+const {
+  validateDictionaryEntry,
+  validatePracticeHints,
+  validateFlashcardEntry,
+  validateClozeEntry,
+  validateCraftExercise
+} = require('./cache/validators');
+const { recordHit, maybeFlushHits } = require('./cache/metrics');
+const {
+  getDictionaryDoc,
+  setDictionaryDoc,
+  getAliasDoc,
+  setAliasDoc,
+  getFlashcardDoc,
+  setFlashcardDoc,
+  getPracticeHintsDoc,
+  setPracticeHintsDoc,
+  listClozePool,
+  listClozeByWordLevel,
+  putClozeVariant,
+  listExercisePool,
+  putExerciseVariant,
+  getSeenState,
+  appendSeenId,
+  pickMissingSubtype,
+  pickFromPool,
+  assembleClozeOptions
+} = require('./cache/store');
+
 let ai = null;
 function getAI() {
   if (!ai) {
@@ -14,39 +75,102 @@ function getAI() {
   return ai;
 }
 
-const MODEL_NAME = 'gemini-3.5-flash-lite';
+async function fetchContextMeaning(word, definition, contextSentence) {
+  const prompt = `Word: "${word}" (general meaning: "${definition || ''}").
+User's sentence where they saw it: "${contextSentence}".
+In 1 concise sentence (max 25 words), explain what "${word}" specifically means or conveys in that sentence.
+Return JSON: { "contextMeaning": string }`;
+  const response = await getAI().models.generateContent({
+    model: MODEL_NAME,
+    contents: prompt,
+    config: {
+      systemInstruction: "You are an expert English vocabulary tutor giving concise, context-specific explanations.",
+      responseMimeType: 'application/json',
+      maxOutputTokens: 160
+    }
+  });
+  const parsed = JSON.parse(response.text);
+  return sanitizeTextInput(parsed?.contextMeaning, 320);
+}
+
+function buildDictionaryResponse(entry, { canonicalKey, displayWord = null, aliasMatched = false, contextMeaningOverride = '' }) {
+  const out = {
+    isValid: true,
+    word: displayWord || entry.word,
+    wordFamily: Array.isArray(entry.wordFamily) ? entry.wordFamily : [],
+    partOfSpeech: entry.partOfSpeech || '',
+    baseLemma: entry.baseLemma || canonicalKey,
+    definition: entry.definition,
+    origin: entry.origin || '',
+    vibeCheck: entry.vibeCheck || '',
+    contextMeaning: contextMeaningOverride || entry.contextMeaning || '',
+    collocations: Array.isArray(entry.collocations) ? entry.collocations : [],
+    example: entry.example,
+    commonMistakes: Array.isArray(entry.commonMistakes) ? entry.commonMistakes : [],
+    practiceHints: entry.practiceHints || { factual: '', personal: '', question: '' },
+    cacheRef: { collection: CACHE_COLLECTIONS.dictionary, id: canonicalKey }
+  };
+  if (aliasMatched) {
+    out.aliasMatched = true;
+    out.canonicalWord = canonicalKey;
+  }
+  return out;
+}
 
 exports.fetchWordBreakdown = onCall({ cors: true, memory: "512MiB", maxInstances: 10 }, async (request) => {
   if (!request.auth) {
     throw new HttpsError('unauthenticated', 'User must be logged in.');
   }
 
-  const { word, contextSentence } = request.data;
-  if (!word) throw new HttpsError('invalid-argument', 'Word is required.');
+  const rawWord = sanitizeTextInput(request.data?.word, INPUT_LIMITS.wordMax + 20);
+  const contextSentence = sanitizeTextInput(request.data?.contextSentence, INPUT_LIMITS.contextSentenceMax);
+  if (!rawWord) throw new HttpsError('invalid-argument', 'Word is required.');
 
-  const cleanWord = word.trim().toLowerCase();
+  const rawKey = normalizeLookupKey(rawWord);
   const db = admin.firestore();
 
-  // Phase 4.1: Global Word Dictionary Cache (for standard lookups without custom context)
-  if (!contextSentence) {
-    try {
-      const cacheDoc = await db.collection('dictionary_cache').doc(cleanWord).get();
-      if (cacheDoc.exists) {
-        return cacheDoc.data();
-      }
-    } catch (cacheErr) {
-      console.warn('Cache lookup skipped:', cacheErr);
-    }
+  // Check short-TTL negative cache for gibberish lookups
+  if (rawKey && caches.negative.get(rawKey)) {
+    return { isValid: false, word: rawWord };
   }
 
-  const prompt = `Analyze the word "${word}".
-${contextSentence ? `User context: "${contextSentence}". Tailor definition, vibe check, and example to this context.` : ''}
+  let canonicalKey = rawKey;
+  let aliasMatched = false;
+  let aliasType = null;
+  let baseEntry = null;
+
+  try {
+    // 1. Resolve alias & look up shared generic base breakdown (even when contextSentence is present!)
+    if (rawKey) {
+      const aliasHit = await getAliasDoc(db, rawKey);
+      if (aliasHit?.doc?.canonicalWord) {
+        canonicalKey = aliasHit.doc.canonicalWord;
+        aliasMatched = aliasHit.doc.aliasType === 'uk_us';
+        aliasType = aliasHit.doc.aliasType || null;
+        recordHit(CACHE_COLLECTIONS.aliases, rawKey);
+      }
+
+      const dictHit = await getDictionaryDoc(db, canonicalKey);
+      if (dictHit?.doc) {
+        baseEntry = dictHit.doc;
+        recordHit(CACHE_COLLECTIONS.dictionary, canonicalKey);
+      }
+    }
+
+    // 2. Cold miss: generate generic base breakdown (NEVER include user's contextSentence in base prompt!)
+    if (!baseEntry) {
+      const flightKey = `dict:${canonicalKey || rawWord.toLowerCase()}`;
+      const result = await singleFlight(flightKey, async () => {
+        const prompt = `Analyze the word "${rawWord}".
 Validate if this is a real English word (auto-correct minor typos, reject gibberish).
 
 Return JSON:
 {
   "isValid": boolean,
   "word": string,
+  "partOfSpeech": string (primary part of speech, e.g. "adjective", "noun", "verb", "adverb"),
+  "baseLemma": string (lowercase dictionary base form, e.g. "prudent" for "prudently"),
+  "wordFamily": string[] (2-6 inflectional or derivational forms with the SAME core meaning, e.g. for "prudent" -> ["prudence", "prudently"]. Exclude the word itself, antonyms and negated forms (im-/un-/in-/dis-/non-, e.g. "imprudent"), and unrelated homonyms),
   "definition": string,
   "origin": string,
   "vibeCheck": string,
@@ -55,30 +179,77 @@ Return JSON:
   "example": string,
   "commonMistakes": string[] (2-3 common misuses with explanation),
   "practiceHints": {
-    "factual": string (a complete, informative real-world sentence expressing a fact WITHOUT using the word "${word}". Do NOT use blanks or underscores; write a natural sentence that the student will rewrite using "${word}"),
-    "personal": string (a complete personal or relatable sentence about daily life or work WITHOUT using the word "${word}". Do NOT use blanks or underscores; write a natural sentence that the student will rewrite using "${word}"),
-    "question": string (a complete conversational question expressing an idea WITHOUT using the word "${word}". Do NOT use blanks or underscores; write a natural question that the student will rewrite using "${word}")
+    "factual": string (concise 8-14 word real-world sentence sharing a concrete fact or general-awareness takeaway from science, psychology, history, economics, or everyday life WITHOUT using the word "${rawWord}". Do NOT use blanks or underscores),
+    "personal": string (concise 8-14 word relatable sentence about daily decisions, work, or human behavior WITHOUT using the word "${rawWord}". Do NOT use blanks or underscores),
+    "question": string (concise 8-14 word thought-provoking conversational question about a real-life situation WITHOUT using the word "${rawWord}". Do NOT use blanks or underscores)
   }
 }`;
 
-  try {
-    const response = await getAI().models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-      config: {
-        systemInstruction: "You are an expert vocabulary tutor analyzing English words.",
-        responseMimeType: 'application/json'
+        const response = await getAI().models.generateContent({
+          model: MODEL_NAME,
+          contents: prompt,
+          config: {
+            systemInstruction: "You are an expert vocabulary tutor analyzing English words.",
+            responseMimeType: 'application/json',
+            maxOutputTokens: 1100
+          }
+        });
+        const parsed = JSON.parse(response.text);
+        if (!parsed || parsed.isValid !== true) {
+          if (rawKey) caches.negative.set(rawKey, true);
+          return { invalid: true, word: sanitizeTextInput(parsed?.word || rawWord, INPUT_LIMITS.wordMax) };
+        }
+
+        const validated = validateDictionaryEntry(parsed);
+        if (!validated.ok) {
+          return { invalid: true, word: rawWord };
+        }
+
+        canonicalKey = validated.canonicalKey;
+        await setDictionaryDoc(db, FieldValue, canonicalKey, validated.value);
+
+        // Global alias ONLY for deterministic UK/US spelling equivalence (never confusable typo guesses!)
+        if (rawKey && isDeterministicSpellingAlias(rawKey, canonicalKey)) {
+          await setAliasDoc(db, FieldValue, rawKey, canonicalKey, 'uk_us');
+          return { entry: validated.value, canonicalKey, aliasMatched: true, aliasType: 'uk_us' };
+        }
+        // Short-TTL in-memory LRU only for typo corrections
+        if (rawKey && rawKey !== canonicalKey) {
+          caches.alias.set(rawKey, { canonicalWord: canonicalKey, aliasType: 'typo' }, 10 * 60 * 1000);
+          return { entry: validated.value, canonicalKey, aliasMatched: false, aliasType: 'typo' };
+        }
+        return { entry: validated.value, canonicalKey, aliasMatched: false, aliasType: null };
+      });
+
+      if (result.invalid) {
+        return { isValid: false, word: result.word || rawWord };
       }
-    });
-
-    const parsed = JSON.parse(response.text);
-
-    // Asynchronously populate dictionary_cache for future instant lookups
-    if (!contextSentence && parsed && parsed.isValid) {
-      db.collection('dictionary_cache').doc(cleanWord).set(parsed).catch(err => console.error('Cache save error:', err));
+      baseEntry = result.entry;
+      canonicalKey = result.canonicalKey;
+      aliasMatched = result.aliasMatched;
+      aliasType = result.aliasType;
     }
 
-    return parsed;
+    // 3. If user supplied custom contextSentence, fetch ONLY lightweight contextMeaning (never cached globally)
+    let tailoredContextMeaning = '';
+    if (contextSentence) {
+      try {
+        tailoredContextMeaning = await fetchContextMeaning(baseEntry.word, baseEntry.definition, contextSentence);
+      } catch (ctxErr) {
+        console.warn('Lightweight contextMeaning failed, using generic:', ctxErr?.message || ctxErr);
+      }
+    }
+
+    await maybeFlushHits(db, FieldValue);
+
+    // Preserve user's valid UK/US spelling on alias hit so UI doesn't show false "Spelling corrected"
+    const preserveDisplayWord = aliasMatched && aliasType === 'uk_us' ? rawWord : null;
+    return buildDictionaryResponse(baseEntry, {
+      canonicalKey,
+      displayWord: preserveDisplayWord,
+      aliasMatched: aliasMatched && aliasType === 'uk_us',
+      contextMeaningOverride: tailoredContextMeaning
+    });
   } catch (error) {
     console.error(error);
     throw new HttpsError('internal', 'Failed to fetch breakdown');
@@ -88,14 +259,58 @@ Return JSON:
 exports.evaluateSentence = onCall({ cors: true, memory: "512MiB", maxInstances: 10 }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'User must be logged in.');
 
-  const { word, sentenceType, sentence, mistakePatterns, isRevision, diagnosedHabit } = request.data;
+  const word = sanitizeTextInput(request.data?.word, INPUT_LIMITS.wordMax);
+  const sentenceType = sanitizeTextInput(request.data?.sentenceType, 40);
+  const sentence = sanitizeTextInput(request.data?.sentence, INPUT_LIMITS.sentenceMax);
+  const mistakePatterns = sanitizeTextInput(request.data?.mistakePatterns, INPUT_LIMITS.mistakePatternsMax);
+  const isRevision = request.data?.isRevision;
+  const diagnosedHabit = sanitizeTextInput(request.data?.diagnosedHabit, 120);
+  const promptSentence = sanitizeTextInput(request.data?.promptSentence, INPUT_LIMITS.contextSentenceMax);
   if (!word || !sentenceType || !sentence) throw new HttpsError('invalid-argument', 'Missing arguments.');
+
+  // Deterministic pre-checks to avoid burning AI calls on trivially invalid submissions
+  const failFast = (msg, hint, diagnosis) => ({
+    isCorrect: false,
+    structuralDiagnosis: diagnosis,
+    habitAlert: '',
+    ruleOfThumb: '',
+    coachHint: hint,
+    reframedSentence: '',
+    errorTags: ['incomplete'],
+    habitKey: 'other',
+    isRevisionSuccess: false,
+    feedback: msg
+  });
+  if (countWords(sentence) < 4) {
+    return failFast(
+      'Write a full sentence (at least 4 words) so I can give you useful feedback.',
+      `Expand this into a complete thought using "${word}".`,
+      'This is a bit too short to evaluate as a complete sentence.'
+    );
+  }
+  if (!containsTargetWord(word, sentence)) {
+    return failFast(
+      `Make sure to include "${word}" (or a natural form of it) in your sentence.`,
+      `Try placing "${word}" right inside your thought.`,
+      `The target word "${word}" wasn't found in your sentence.`
+    );
+  }
+  if (sentenceType === 'Question' && !sentence.endsWith('?')) {
+    return failFast(
+      'This step asks for a question — try ending it with a question mark (?).',
+      `Rephrase your idea as a question using "${word}" and finish with "?".`,
+      'A question needs to read like a question and end with "?".'
+    );
+  }
 
   const isRev = !!isRevision;
   const targetHabit = diagnosedHabit || '';
+  const promptContext = promptSentence;
 
-  const prompt = `Student practiced target vocabulary word "${word}" in a "${sentenceType}" sentence.
-Student sentence: "${sentence}"
+  const prompt = `Student is practicing the target vocabulary word: "${word}".
+Sentence Category: "${sentenceType}".
+${promptContext ? `Original Prompt / Sentence to Rewrite: "${promptContext}"\n(The student was explicitly instructed to rewrite or convey this thought using "${word}").` : `Task: The student was asked to write a "${sentenceType}" sentence using "${word}".`}
+Student's Submitted Sentence: "${sentence}"
 ${isRev ? `Context: This is a REVISION attempt. The student was previously diagnosed with the habit: "${targetHabit}". Evaluate specifically whether their revision successfully resolved this structural issue while preserving "${word}".` : ''}
 ${mistakePatterns ? `Student's Longitudinal Writing History & Habits:\n${mistakePatterns}\n` : ''}
 
@@ -110,7 +325,9 @@ Canonical Habit Taxonomy (pick the exact matching key if flawed; otherwise "othe
 - "other": Awkward Phrasing.
 
 Evaluation Directives:
-1. Target Word Authenticity: Ensure "${word}" (or direct grammatical inflection) is used accurately and naturally in a "${sentenceType}".
+1. Target Word Authenticity & Intent:
+   - Verify that "${word}" (or direct grammatical inflection like plural/past tense) is used accurately and naturally.
+   ${promptContext ? `- Note: The student's goal was to rewrite the original prompt: "${promptContext}". Evaluate how well their sentence conveys that meaning with "${word}".` : ''}
 2. Natural Cadence & Clarity:
    - Check if the sentence sounds like a natural, fluent human thought.
    - If flawed:
@@ -118,14 +335,18 @@ Evaluation Directives:
      b) If it matches student's known habits or the taxonomy, name it in "habitAlert" using plain language (e.g. "Recurring Habit: Stiff Phrasing") and provide the canonical "habitKey".
      c) Give a punchy, memorable "ruleOfThumb" (e.g. "Say who did what directly instead of using wordy phrases like 'was a decision made by'.").
      d) Give a "coachHint": A friendly, concrete nudge on how to rewrite it WITHOUT giving away the full answer (e.g. "Try turning 'decision' into the action word 'decided', so the government acts directly.").
-     e) Provide "reframedSentence": A clean, natural version of how an articulate native speaker would phrase this thought.
+     e) Provide "reframedSentence": A clean, concise, natural version (ideally 8-16 words) of how an articulate native speaker would phrase this thought.
+        CRITICAL MANDATORY RULES FOR "reframedSentence":
+        - "reframedSentence" MUST EXPLICITLY CONTAIN "${word}" (or a direct grammatical inflection).
+        - NEVER drop "${word}" or replace "${word}" with a simpler synonym (e.g. do not replace "prudent" with "wise", or "ubiquitous" with "everywhere").
+        ${sentenceType === 'Question' ? `- Because Sentence Category is "Question", "reframedSentence" MUST be a natural question ending with "?".\n` : ''}${promptContext ? `- "reframedSentence" must rewrite the original thought ("${promptContext}") into natural, fluent English USING "${word}".` : `- "reframedSentence" must rewrite the student's thought into natural, fluent English USING "${word}".`}
 3. CRITICAL COACHING TONE CONSTRAINTS:
    - ZERO ACADEMIC JARGON: Absolutely NEVER use grammatical theory terms like "predicate", "coordinate clause", "subordinating bridge", "participle", "participial phrase", "noun-heavy", "passive actor", "prepositional phrase", or "collocation".
    - Speak like a warm, supportive human editor chatting over coffee, focusing on simplicity, rhythm, and clarity.
 4. If this was a REVISION:
-   - If the student successfully fixed "${targetHabit}", mark "isCorrect": true, celebrate the fix in warm words in "feedback", and set "isRevisionSuccess": true.
+   - IMPORTANT REVISION RULE: If the student resolved "${targetHabit}" (or produced a clear, grammatically sound, natural sentence conveying the idea with "${word}"), you MUST set "isCorrect": true, celebrate the fix in warm words in "feedback", and set "isRevisionSuccess": true. Do NOT reject a natural, valid revision over minor optional stylistic preferences.
 5. If first-try sentence is already natural and correct:
-   - "isCorrect": true, "feedback": brief praise, "reframedSentence": an optional natural variation, "errorTags": [], "structuralDiagnosis": "", "habitAlert": "", "ruleOfThumb": "", "coachHint": "", "habitKey": "", "isRevisionSuccess": false.
+   - "isCorrect": true, "feedback": brief praise, "reframedSentence": an optional natural variation that ALSO MUST CONTAIN "${word}", "errorTags": [], "structuralDiagnosis": "", "habitAlert": "", "ruleOfThumb": "", "coachHint": "", "habitKey": "", "isRevisionSuccess": false.
 
 Return JSON strictly matching this schema:
 {
@@ -153,6 +374,49 @@ Return JSON strictly matching this schema:
     });
 
     const parsed = JSON.parse(response.text);
+
+    // Guarantee reframedSentence contains the target word (and ends with ? for Questions)
+    const isQuestionType = sentenceType === 'Question';
+    let reframed = (parsed.reframedSentence || '').trim();
+    if (reframed && (!containsTargetWord(word, reframed) || (isQuestionType && !reframed.endsWith('?')))) {
+      try {
+        const repairPrompt = `You are a writing coach. Rewrite this ${isQuestionType ? 'question' : 'sentence'} so that it sounds completely natural, fluent, concise, and MUST explicitly include "${word}" (or direct grammatical inflection)${isQuestionType ? ' and end with a question mark (?)' : ''}:
+"${reframed}"
+${promptContext ? `Original thought to convey: "${promptContext}"\n` : ''}
+Return ONLY the rewritten ${isQuestionType ? 'question' : 'sentence'} as plain text without quotes.`;
+        const repairRes = await getAI().models.generateContent({
+          model: MODEL_NAME,
+          contents: repairPrompt,
+          config: { maxOutputTokens: 120 }
+        });
+        const fixedText = repairRes.text?.trim()?.replace(/^["'“”]+|["'“”]+$/g, '');
+        if (fixedText && containsTargetWord(word, fixedText) && (!isQuestionType || fixedText.endsWith('?'))) {
+          reframed = fixedText;
+        }
+      } catch (repairErr) {
+        console.warn("Could not repair reframedSentence:", repairErr);
+      }
+    }
+
+    if (!parsed.isCorrect && (!reframed || !containsTargetWord(word, reframed) || (isQuestionType && !reframed.endsWith('?')))) {
+      try {
+        const genPrompt = `Write one concise, natural, articulate native English ${isQuestionType ? 'question (ending with "?")' : 'sentence'} demonstrating how to properly use the vocabulary word "${word}" (or direct grammatical inflection) to express this thought:
+"${promptContext || sentence}"
+Return ONLY the ${isQuestionType ? 'question' : 'sentence'} as plain text without quotes.`;
+        const genRes = await getAI().models.generateContent({
+          model: MODEL_NAME,
+          contents: genPrompt,
+          config: { maxOutputTokens: 120 }
+        });
+        const fallbackText = genRes.text?.trim()?.replace(/^["'“”]+|["'“”]+$/g, '');
+        if (fallbackText && containsTargetWord(word, fallbackText) && (!isQuestionType || fallbackText.endsWith('?'))) {
+          reframed = fallbackText;
+        }
+      } catch (genErr) {
+        console.warn("Could not generate fallback reframedSentence:", genErr);
+      }
+    }
+
     // Ensure all expected fields exist with defaults
     return {
       isCorrect: !!parsed.isCorrect,
@@ -160,7 +424,7 @@ Return JSON strictly matching this schema:
       habitAlert: parsed.habitAlert || '',
       ruleOfThumb: parsed.ruleOfThumb || '',
       coachHint: parsed.coachHint || '',
-      reframedSentence: parsed.reframedSentence || '',
+      reframedSentence: reframed,
       errorTags: Array.isArray(parsed.errorTags) ? parsed.errorTags : [],
       habitKey: parsed.habitKey || (parsed.isCorrect ? '' : 'other'),
       isRevisionSuccess: !!parsed.isRevisionSuccess,
@@ -180,8 +444,8 @@ exports.evaluateQuizAnswer = onCall({ cors: true, memory: "512MiB", maxInstances
 
   const userLevel = Math.min(5, Math.max(1, parseInt(rawLevel, 10) || 1));
 
-  // Deterministic short-circuit check before calling Gemini
-  const normalize = (s) => (s || '').toLowerCase().trim().replace(/[.,/#!$%^&*;:{}=\-_`~()?"']/g, '');
+  // Deterministic short-circuit check before calling Gemini (includes UK/US spelling normalization)
+  const normalize = (s) => normalizeSpellingVariant(s).trim().replace(/[^\w\s]/g, '');
   const cleanGuess = normalize(guess);
   const cleanTarget = normalize(targetWord);
   const forms = new Set([cleanTarget]);
@@ -335,183 +599,255 @@ const LEVEL_SPECS = {
 exports.generateQuizQuestion = onCall({ cors: true, memory: "512MiB", maxInstances: 10 }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'User must be logged in.');
 
-  const {
-    word,
-    definition,
-    dictionaryWords,
-    interval = 1,
-    recentTypes = [],
-    preferredDomain,
-    userLevel: rawLevel = 1,
-    activeHabits = []
-  } = request.data;
-
+  const word = sanitizeTextInput(request.data?.word, INPUT_LIMITS.wordMax);
+  const definition = sanitizeTextInput(request.data?.definition, INPUT_LIMITS.definitionMax);
+  const dictionaryWords = sanitizeDictionaryWords(request.data?.dictionaryWords, word, INPUT_LIMITS.dictionaryWordsMax);
+  const recentTypes = Array.isArray(request.data?.recentTypes) ? request.data.recentTypes.slice(-5) : [];
+  const preferredDomain = sanitizeTextInput(request.data?.preferredDomain, 32);
+  const rawLevel = request.data?.userLevel ?? 1;
   if (!word) throw new HttpsError('invalid-argument', 'Word is required.');
+
+  const uid = request.auth.uid;
+  const db = admin.firestore();
+  const cleanWord = normalizeLookupKey(word);
 
   // Strict numeric clamping: Level 1 to 5
   const userLevel = Math.min(5, Math.max(1, parseInt(rawLevel, 10) || 1));
   const spec = LEVEL_SPECS[userLevel];
-
-  // Distractor Pool: prioritize user's dictionary, fallback to level-bounded words
-  const dictPool = Array.isArray(dictionaryWords) && dictionaryWords.length > 0
-    ? dictionaryWords.filter(w => typeof w === 'string' && w.toLowerCase() !== word.toLowerCase())
-    : spec.distractors;
-
-  // Domain selection based on level-appropriate register
   const domainList = spec.domains;
-  const selectedDomain = (preferredDomain && domainList.find(d => d.key === preferredDomain))
-    || domainList[Math.floor(Math.random() * domainList.length)];
 
-  // Strictly FlashCards and Fill-in-the-Blanks
-  const formatPool = ['flashcard', 'fill-in-the-blank'];
   // Balance variety: alternate format from previous question
   const lastType = recentTypes.slice(-1)[0];
-  const selectedFormat = (lastType === 'flashcard') ? 'fill-in-the-blank' : (lastType === 'fill-in-the-blank' ? 'flashcard' : (Math.random() < 0.5 ? 'flashcard' : 'fill-in-the-blank'));
+  const selectedFormat = (lastType === 'flashcard')
+    ? 'fill-in-the-blank'
+    : (lastType === 'fill-in-the-blank' ? 'flashcard' : (Math.random() < 0.5 ? 'flashcard' : 'fill-in-the-blank'));
 
-  let formatInstruction = '';
-  let formatRules = '';
+  try {
+    // ── FLASHCARD BRANCH (shared global cache with primary + secondary meanings) ──
+    if (selectedFormat === 'flashcard') {
+      const selectedDomain = (preferredDomain && domainList.find(d => d.key === preferredDomain))
+        || domainList[Math.floor(Math.random() * domainList.length)];
 
-  if (selectedFormat === 'fill-in-the-blank') {
-    formatInstruction = `Write a natural, vivid contextual sentence (10-18 words) in the "${selectedDomain.name}" domain where "${word}" fits accurately. Replace "${word}" (or its exact grammatical form) with "________". Provide 4 options for the blank: "${word}" plus 3 distractor words chosen strictly from: [${dictPool.slice(0, 15).join(', ')}]. Distractors MUST match the same part of speech as "${word}" so the sentence remains grammatically sound.`;
-    formatRules = `"correctAnswer" must be "${word}". "options" must be an array of exactly 4 strings (shuffled, containing "${word}" and 3 distractors).`;
-  } else {
-    // Rich Dual-Meaning Flashcard
-    formatInstruction = `Analyze the word "${word}" (provided definition: "${definition || ''}").
-Determine if "${word}" has multiple standard meanings or nuances in English (polysemy, e.g. as verb vs noun, or distinct contexts like "articulate", "sanction", "novel", "compromise").
-Generate:
-1. "definition": The primary definition of "${word}".
-2. "relatesTo": A concrete, relatable real-world situation or scenario (1-2 sentences) where this concept naturally lives.
-3. "memoryTrigger": A vivid mental anchor, sensory hook, or analogy that triggers recall WITHOUT naming "${word}".
-4. "hasSecondaryMeaning": boolean (true if word has a genuinely distinct second meaning, false otherwise).
-5. "secondaryMeaning": If hasSecondaryMeaning is true, provide the second distinct definition and a short usage example; otherwise "".
-6. "activeMeaning": "primary" or "secondary" (if hasSecondaryMeaning is true, randomly pick which meaning is tested on the front; if "secondary" is picked, set "definition" and "question" to reflect that secondary meaning).
-7. "meaningLabel": If activeMeaning is "secondary", set to "Secondary Meaning"; otherwise "Core Meaning".
-8. "question": A crisp active-recall prompt describing the target meaning for the flashcard front.
-CRITICAL LEAK RULE: Under NO circumstances include the target word "${word}" or its inflections/derivatives in "question", "relatesTo", or "memoryTrigger". Do NOT use blanks or underscores.`;
-    formatRules = `"correctAnswer" must be "${word}". "options" must be [].`;
-  }
+      let cachedCard = null;
+      let knownWordFamily = [];
+      if (cleanWord) {
+        const dictHit = await getDictionaryDoc(db, cleanWord);
+        if (dictHit?.doc?.wordFamily) knownWordFamily = dictHit.doc.wordFamily;
+        const fcHit = await getFlashcardDoc(db, cleanWord);
+        if (fcHit?.doc) {
+          cachedCard = fcHit.doc;
+          recordHit(CACHE_COLLECTIONS.flashcards, cleanWord);
+        }
+      }
 
-  const systemInstruction = "You are a master English vocabulary educator designing high-retention active recall flashcards and authentic context cloze questions.";
-
-  const prompt = `Target Word: "${word}" (definition: ${definition || 'not provided'}).
-Domain Context: ${selectedDomain.name} - ${selectedDomain.nuance}
-Exercise Type (${selectedFormat}):
-${formatInstruction}
+      if (!cachedCard) {
+        const flightKey = `fc:${cleanWord || word.toLowerCase()}`;
+        cachedCard = await singleFlight(flightKey, async () => {
+          const prompt = `Analyze the word "${word}" (definition: "${definition || 'not provided'}").
+Determine if "${word}" has two genuinely distinct standard meanings (polysemy, e.g. verb vs noun like "sanction", "novel", "compromise").
+Generate BOTH the primary meaning block AND (if hasSecondaryMeaning is true) a secondary meaning block:
+- For each block: "definition", "question" (active-recall prompt WITHOUT naming "${word}" or blanks), "relatesTo" (concrete real-world scenario WITHOUT naming "${word}"), "memoryTrigger" (mental hook WITHOUT naming "${word}"), "explanation".
+- For secondary block also include "secondarySummary": a short sentence summarizing the secondary definition and example.
+CRITICAL LEAK RULE: Under NO circumstances include "${word}" or its inflections/derivatives in "question", "relatesTo", or "memoryTrigger".
 
 Return JSON:
 {
-  "type": "${selectedFormat}",
-  "domain": "${selectedDomain.key}",
-  "domainName": "${selectedDomain.name}",
-  "question": string,
-  "options": string[] (${selectedFormat === 'fill-in-the-blank' ? '4 options' : 'empty array []'}),
-  "correctAnswer": string (${formatRules}),
-  "explanation": string,
-  "definition": string,
-  "relatesTo": string,
-  "memoryTrigger": string,
+  "partOfSpeech": string,
   "hasSecondaryMeaning": boolean,
-  "secondaryMeaning": string,
-  "activeMeaning": "primary" | "secondary",
-  "meaningLabel": string
+  "primary": { "definition": string, "question": string, "relatesTo": string, "memoryTrigger": string, "explanation": string },
+  "secondary": null | { "definition": string, "secondarySummary": string, "question": string, "relatesTo": string, "memoryTrigger": string, "explanation": string }
 }`;
-
-  try {
-    const response = await getAI().models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        maxOutputTokens: 450
+          const response = await getAI().models.generateContent({
+            model: MODEL_NAME,
+            contents: prompt,
+            config: {
+              systemInstruction: "You are a master English vocabulary educator designing high-retention active recall flashcards.",
+              responseMimeType: 'application/json',
+              maxOutputTokens: 600
+            }
+          });
+          const parsed = JSON.parse(response.text);
+          const validated = validateFlashcardEntry(parsed, word, knownWordFamily);
+          if (validated.ok && cleanWord) {
+            await setFlashcardDoc(db, FieldValue, cleanWord, validated.value);
+            return validated.value;
+          }
+          // Safe uncached fallback
+          const fallbackDef = definition || 'Review this word in your dictionary.';
+          return {
+            word,
+            cleanWord: cleanWord || word.toLowerCase(),
+            primary: {
+              definition: fallbackDef,
+              question: fallbackDef,
+              relatesTo: 'Think of a real moment where this concept applies.',
+              memoryTrigger: 'Connect this meaning to a vivid mental image.',
+              explanation: `"${word}" means: ${fallbackDef}`
+            },
+            hasSecondaryMeaning: false,
+            secondary: null
+          };
+        });
       }
+
+      const useSecondary = cachedCard.hasSecondaryMeaning && cachedCard.secondary && Math.random() < 0.5;
+      const activeBlock = useSecondary ? cachedCard.secondary : cachedCard.primary;
+      const otherSummary = useSecondary
+        ? cachedCard.primary.definition
+        : (cachedCard.hasSecondaryMeaning && cachedCard.secondary ? cachedCard.secondary.secondarySummary || cachedCard.secondary.definition : '');
+
+      await maybeFlushHits(db, FieldValue);
+      return {
+        type: 'flashcard',
+        domain: selectedDomain.key,
+        domainName: selectedDomain.name,
+        question: activeBlock.question,
+        options: [],
+        correctAnswer: word,
+        explanation: activeBlock.explanation,
+        definition: activeBlock.definition,
+        relatesTo: activeBlock.relatesTo,
+        memoryTrigger: activeBlock.memoryTrigger,
+        hasSecondaryMeaning: !!cachedCard.hasSecondaryMeaning,
+        secondaryMeaning: otherSummary,
+        activeMeaning: useSecondary ? 'secondary' : 'primary',
+        meaningLabel: useSecondary ? 'Secondary Meaning' : 'Core Meaning',
+        ...(cleanWord ? { cacheRef: { collection: CACHE_COLLECTIONS.flashcards, id: cleanWord } } : {})
+      };
+    }
+
+    // ── FILL-IN-THE-BLANK BRANCH (capped global pool + deterministic distractors) ──
+    let knownWordFamily = [];
+    if (cleanWord) {
+      const dictHit = await getDictionaryDoc(db, cleanWord);
+      if (dictHit?.doc?.wordFamily) knownWordFamily = dictHit.doc.wordFamily;
+    }
+
+    let selectedDomain = preferredDomain ? domainList.find(d => d.key === preferredDomain) : null;
+    let existingVariants = [];
+    let poolKey = null;
+
+    if (cleanWord && !selectedDomain) {
+      // Reuse already-populated domains for (cleanWord, userLevel) to avoid 6x cold misses
+      const byWordLevel = await listClozeByWordLevel(db, cleanWord, userLevel, 12);
+      if (byWordLevel.length > 0) {
+        const seenState = await getSeenState(db, uid);
+        const picked = pickFromPool(byWordLevel, {
+          seenIds: seenState.clozeIds,
+          cap: POOL_CAPS.cloze,
+          expectedSchemaVersion: 1
+        });
+        if (picked.selected) {
+          const item = picked.selected;
+          recordHit(CACHE_COLLECTIONS.cloze, item.id);
+          await appendSeenId(db, FieldValue, uid, 'cloze', item.id);
+          await maybeFlushHits(db, FieldValue);
+          return {
+            type: 'fill-in-the-blank',
+            domain: item.domain,
+            domainName: item.domainName,
+            question: item.question,
+            options: assembleClozeOptions(word, spec.distractors, dictionaryWords, knownWordFamily),
+            correctAnswer: word,
+            explanation: item.explanation,
+            cacheRef: { collection: CACHE_COLLECTIONS.cloze, id: item.id }
+          };
+        }
+        selectedDomain = domainList.find(d => d.key === byWordLevel[0].domain) || domainList[0];
+        poolKey = buildClozePoolKey(cleanWord, userLevel, selectedDomain.key);
+        existingVariants = byWordLevel.filter(v => v.poolKey === poolKey);
+      }
+    }
+
+    if (!selectedDomain) {
+      selectedDomain = domainList[Math.floor(Math.random() * domainList.length)];
+    }
+
+    if (cleanWord) {
+      poolKey = poolKey || buildClozePoolKey(cleanWord, userLevel, selectedDomain.key);
+      if (existingVariants.length === 0) {
+        const poolRes = await listClozePool(db, poolKey, POOL_CAPS.cloze + 2);
+        existingVariants = poolRes.items;
+      }
+      const seenState = await getSeenState(db, uid);
+      const picked = pickFromPool(existingVariants, {
+        seenIds: seenState.clozeIds,
+        cap: POOL_CAPS.cloze,
+        expectedSchemaVersion: 1
+      });
+      if (picked.selected) {
+        const item = picked.selected;
+        recordHit(CACHE_COLLECTIONS.cloze, item.id);
+        await appendSeenId(db, FieldValue, uid, 'cloze', item.id);
+        await maybeFlushHits(db, FieldValue);
+        return {
+          type: 'fill-in-the-blank',
+          domain: item.domain,
+          domainName: item.domainName,
+          question: item.question,
+          options: assembleClozeOptions(word, spec.distractors, dictionaryWords, knownWordFamily),
+          correctAnswer: word,
+          explanation: item.explanation,
+          cacheRef: { collection: CACHE_COLLECTIONS.cloze, id: item.id }
+        };
+      }
+    }
+
+    // Generate distractor-free cloze template (NEVER inject user's private deck words into global prompt)
+    const flightKey = `cloze:${poolKey || word.toLowerCase()}`;
+    const saved = await singleFlight(flightKey, async () => {
+      const prompt = `Target Word: "${word}" (definition: ${definition || 'not provided'}).
+Student Level: Level ${userLevel} (${spec.cefr}).
+Domain Context: ${selectedDomain.name} - ${selectedDomain.nuance}
+Vocabulary Ceiling: ${spec.vocabCeiling}
+
+Write ONE natural, vivid contextual sentence (${spec.minWords}-${spec.maxWords} words) where "${word}" fits accurately.
+Replace "${word}" (or its exact grammatical form) with exactly "________" (8 underscores).
+Do NOT include "${word}" anywhere else in the sentence.
+
+Return JSON:
+{
+  "question": string,
+  "partOfSpeech": string,
+  "explanation": string
+}`;
+      const response = await getAI().models.generateContent({
+        model: MODEL_NAME,
+        contents: prompt,
+        config: {
+          systemInstruction: "You are a master English vocabulary educator designing authentic context cloze questions.",
+          responseMimeType: 'application/json',
+          maxOutputTokens: 280
+        }
+      });
+      const parsed = JSON.parse(response.text);
+      const validated = validateClozeEntry(parsed, word, selectedDomain.key, selectedDomain.name, userLevel);
+      if (validated.ok && cleanWord && poolKey) {
+        return putClozeVariant(db, FieldValue, poolKey, validated.value);
+      }
+      if (validated.ok) return { id: null, ...validated.value };
+      return {
+        id: null,
+        domain: selectedDomain.key,
+        domainName: selectedDomain.name,
+        question: `In context, ________ captures the idea: ${definition || 'this concept'}.`,
+        explanation: `"${word}" means: ${definition || 'the target word.'}`
+      };
     });
 
-    const parsed = JSON.parse(response.text);
-
-    // Guard 1: Fill-in-the-blank blank & answer masking
-    if (selectedFormat === 'fill-in-the-blank') {
-      parsed.type = 'fill-in-the-blank';
-      parsed.correctAnswer = word;
-      if (typeof parsed.question === 'string') {
-        const escapedWord = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const wordRegex = new RegExp(`\\b${escapedWord}(?:s|es|ed|ing|d)?\\b`, 'gi');
-        if (wordRegex.test(parsed.question) && !parsed.question.includes('____')) {
-          parsed.question = parsed.question.replace(wordRegex, '________');
-        }
-        if (!parsed.question.includes('____')) {
-          parsed.question = `In context: ________ is used to express this idea.`;
-        }
-      }
-
-      // Ensure 4 distinct options containing correctAnswer
-      let opts = Array.isArray(parsed.options) ? parsed.options.map(o => (o || '').trim()).filter(Boolean) : [];
-      opts = [...new Set(opts)];
-      if (!opts.some(o => o.toLowerCase() === word.toLowerCase())) {
-        opts.unshift(word);
-      }
-      for (const d of dictPool) {
-        if (opts.length >= 4) break;
-        if (d.toLowerCase() !== word.toLowerCase() && !opts.some(o => o.toLowerCase() === d.toLowerCase())) {
-          opts.push(d);
-        }
-      }
-      while (opts.length < 4) {
-        const fallbacks = ['observe', 'enhance', 'sustain', 'clarify'];
-        const fb = fallbacks[opts.length] || `option_${opts.length + 1}`;
-        if (!opts.includes(fb)) opts.push(fb);
-        else break;
-      }
-      // Force shuffle options
-      for (let i = opts.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [opts[i], opts[j]] = [opts[j], opts[i]];
-      }
-      parsed.options = opts.slice(0, 4);
+    if (saved.id) {
+      await appendSeenId(db, FieldValue, uid, 'cloze', saved.id);
     }
-
-    // Guard 2: Flashcard root-stem answer-leak masking
-    if (selectedFormat === 'flashcard') {
-      parsed.type = 'flashcard';
-      parsed.correctAnswer = word;
-      parsed.options = [];
-
-      const cleanWord = (word || '').toLowerCase().trim();
-      const stem = cleanWord.length > 4 ? cleanWord.slice(0, -1) : cleanWord;
-      const leakRegex = new RegExp(`\\b${stem}\\w*\\b`, 'gi');
-
-      if (leakRegex.test(parsed.relatesTo || '')) {
-        parsed.relatesTo = (parsed.relatesTo || '').replace(leakRegex, '[this concept]');
-      }
-      if (leakRegex.test(parsed.memoryTrigger || '')) {
-        parsed.memoryTrigger = (parsed.memoryTrigger || '').replace(leakRegex, '[this term]');
-      }
-      if (leakRegex.test(parsed.question || '')) {
-        parsed.question = (parsed.question || '').replace(leakRegex, '[the target word]');
-      }
-
-      // Check for blanks in flashcard question
-      if (!parsed.question || /_{2,}/.test(parsed.question) || leakRegex.test(parsed.question)) {
-        parsed.question = parsed.definition || definition || `A word meaning: review this in your dictionary`;
-      }
-
-      // Ensure rich fields fallback safely
-      parsed.definition = parsed.definition || definition || 'Review the target word definition.';
-      parsed.relatesTo = parsed.relatesTo || `A scenario where "${parsed.definition}" applies in daily life.`;
-      parsed.memoryTrigger = parsed.memoryTrigger || `Connect this meaning to a memorable mental image or analogy.`;
-      parsed.hasSecondaryMeaning = !!parsed.hasSecondaryMeaning && !!parsed.secondaryMeaning;
-      parsed.activeMeaning = parsed.activeMeaning === 'secondary' && parsed.hasSecondaryMeaning ? 'secondary' : 'primary';
-      parsed.meaningLabel = parsed.activeMeaning === 'secondary' ? 'Secondary Meaning' : 'Core Meaning';
-    }
-
-    // Guard 3: Guarantee explanation
-    if (!parsed.explanation) {
-      parsed.explanation = `"${word}" means: ${parsed.definition || definition || 'the target word.'}`;
-    }
-
-    parsed.domain = selectedDomain.key;
-    parsed.domainName = selectedDomain.name;
-    return parsed;
+    return {
+      type: 'fill-in-the-blank',
+      domain: saved.domain,
+      domainName: saved.domainName,
+      question: saved.question,
+      options: assembleClozeOptions(word, spec.distractors, dictionaryWords, knownWordFamily),
+      correctAnswer: word,
+      explanation: saved.explanation,
+      ...(saved.id ? { cacheRef: { collection: CACHE_COLLECTIONS.cloze, id: saved.id } } : {})
+    };
   } catch (error) {
     console.error("AI Generation Error:", error);
     throw new HttpsError('internal', 'Failed to generate quiz question.');
@@ -682,37 +1018,126 @@ exports.sendSmartNotifications = onSchedule({ schedule: '0 * * * *', memory: '51
 exports.generateCraftExercise = onCall({ cors: true, memory: "512MiB", maxInstances: 10 }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'User must be logged in.');
 
-  const { pillar, tier, word, definition, vaultMistake, mistakePatterns, dictionaryWords, userLevel: rawLevel = 1 } = request.data || {};
-  const targetWord = word || 'resilient';
-  const targetPillar = pillar || 'flow';
-  const targetTier = Number(tier) || 1;
+  const {
+    pillar,
+    tier,
+    word,
+    definition,
+    vaultMistake,
+    mistakePatterns,
+    dictionaryWords,
+    userLevel: rawLevel = 1,
+    supportedTypes: rawSupportedTypes,
+    activeHabitKeys: rawActiveHabitKeys
+  } = request.data || {};
+  const targetWord = sanitizeTextInput(word, INPUT_LIMITS.wordMax) || 'resilient';
+  const cleanWord = normalizeLookupKey(targetWord);
+  const rawPillar = String(pillar || 'flow').toLowerCase().trim();
+  const targetPillar = ALLOWED_PILLARS.has(rawPillar) ? rawPillar : 'flow';
+  const targetTier = Math.min(4, Math.max(1, Number(tier) || 1));
   const userLevel = Math.min(5, Math.max(1, parseInt(rawLevel, 10) || 1));
+  const safeDefinition = sanitizeTextInput(definition, INPUT_LIMITS.definitionMax);
+  const deckWords = sanitizeDictionaryWords(dictionaryWords, targetWord, INPUT_LIMITS.dictionaryWordsMax);
+  const supportedTypes = Array.isArray(rawSupportedTypes) && rawSupportedTypes.length > 0
+    ? rawSupportedTypes.filter((t) => ALL_EXERCISE_TYPE_SET.has(t))
+    : SAFE_LEGACY_TYPES;
+  const activeHabitKeys = Array.isArray(rawActiveHabitKeys)
+    ? rawActiveHabitKeys.filter((k) => typeof k === 'string')
+    : [];
+
+  // HARD PRIVACY BYPASS: Never read or write global cache when user's private vaultMistake is present
+  const hasPrivateVaultMistake = Boolean(
+    vaultMistake &&
+    (vaultMistake.originalSentence || vaultMistake.id || vaultMistake.reframedSentence)
+  );
+  const uid = request.auth.uid;
+  const db = admin.firestore();
+  const poolKey = !hasPrivateVaultMistake && cleanWord
+    ? buildExercisePoolKey(targetPillar, targetTier, userLevel, cleanWord)
+    : null;
+
+  let existingPoolItems = [];
+  if (poolKey) {
+    try {
+      const [poolRes, seenState] = await Promise.all([
+        listExercisePool(db, poolKey, POOL_CAPS.exercise + 4),
+        getSeenState(db, uid)
+      ]);
+      existingPoolItems = poolRes.items;
+      const picked = pickFromPool(existingPoolItems, {
+        seenIds: seenState.exerciseIds,
+        supportedTypes,
+        activeHabitKeys,
+        deckWords,
+        cap: POOL_CAPS.exercise,
+        expectedSchemaVersion: 1
+      });
+      if (picked.selected) {
+        const hit = picked.selected;
+        recordHit(CACHE_COLLECTIONS.exercises, hit.id);
+        await appendSeenId(db, FieldValue, uid, 'exercise', hit.id);
+        await maybeFlushHits(db, FieldValue);
+        return {
+          ...hit.payload,
+          pillar: targetPillar,
+          tier: targetTier,
+          level: userLevel,
+          word: targetWord,
+          habitKey: hit.habitKey || '',
+          vaultMistakeId: null,
+          cacheRef: { collection: CACHE_COLLECTIONS.exercises, id: hit.id }
+        };
+      }
+    } catch (poolErr) {
+      console.warn('exercise_pool lookup skipped:', poolErr?.message || poolErr);
+    }
+  }
 
   // Pillar-specific guidance calibrated to learner level
   const pillarFocus = {
-    grammar: "tense harmony, subject-verb agreement across clauses, and clear action timing",
+    grammar: "tense harmony across clauses, subject-verb agreement, articles (a/an/the), prepositions, and clean modifier placement",
     flow: userLevel <= 2
-      ? "smooth transitions and natural breath pauses using simple connectors (e.g. 'and', 'but', 'so', 'because', 'although')"
-      : "varied sentence length, breath control, and seamless transitions (e.g. 'yet', 'while', 'albeit')",
-    context: "clear, appropriate register and fitting words to their natural setting",
-    punctuation: "expressive pauses with commas and periods acting as natural sheet music for breath",
+      ? "sentence formation, smooth clause combining, and natural breath transitions without choppy stops or 'and/so' stacking"
+      : "sentence formation, clause fronting, appositives, parallel structure, and varied breath cadence",
+    context: "natural register (casual vs editorial), idiomatic collocations, phrasal fit, and putting the word in its natural habitat",
+    punctuation: "comma splices, introductory-clause commas, semicolon pivots (; however,), em-dashes (—), and natural reading pauses",
   }[targetPillar] || "natural English phrasing and cadence";
 
-  const mistakeContext = mistakePatterns ? `\nUser's known mistake patterns: ${mistakePatterns}. Ensure the clunky sentence and incorrect options specifically reflect these common slips (e.g. choppy breath, sudden stops, or tense disagreement).` : '';
-  const vocabContext = (dictionaryWords && dictionaryWords.length > 0) ? `\nTry to incorporate some of these vocabulary words the user is learning, if it fits naturally: ${dictionaryWords.join(', ')}.` : '';
+  const pillarStrictRule = {
+    grammar: "STRICT PILLAR RULE (Grammar): Distractors MUST differ ONLY in grammar (tense, agreement, article, preposition, or modifier). Do NOT change the sentence topic across options.",
+    flow: "STRICT PILLAR RULE (Flow): Distractors MUST differ in clause flow, transitions, or sentence combining (e.g., choppy fragments or stacked 'and/so' vs smooth subordination). Do NOT make a pure verb-tense quiz.",
+    context: "STRICT PILLAR RULE (Context): Distractors MUST test word collocation, register/tone fit, or situational appropriateness of the target word—NOT verb tense or punctuation.",
+    punctuation: "STRICT PILLAR RULE (Punctuation): All options MUST use the EXACT SAME words/tenses and differ ONLY in punctuation marks (commas, semicolons, em-dashes, periods) or junction connectors fixing a comma splice. NEVER test verb-tense errors in Punctuation.",
+  }[targetPillar] || "";
 
-  let isNuanceDuel = targetPillar === 'context' && targetTier <= 2 && Math.random() < 0.35;
+  // NEVER leak user's private mistakePatterns or dictionaryWords into global cache-populating prompts
+  const safeMistakePatterns = hasPrivateVaultMistake
+    ? sanitizeTextInput(mistakePatterns, INPUT_LIMITS.mistakePatternsMax)
+    : '';
+  const mistakeContext = safeMistakePatterns
+    ? `\nUser's known mistake patterns (use ONLY patterns relevant to "${targetPillar}"; NEVER let grammar tense-drift hijack ${targetPillar}):\n${safeMistakePatterns}`
+    : '';
+  const vocabContext = hasPrivateVaultMistake && deckWords.length > 0
+    ? `\nTry to weave in 1 other vocabulary word from the user's deck if it fits naturally: ${deckWords.slice(0, 8).join(', ')}.`
+    : '';
+
+  // Bias generation toward subtypes not yet represented in poolKey (prevents subtype starvation)
+  const chosenType = hasPrivateVaultMistake
+    ? 'vault-rehab'
+    : pickMissingSubtype(existingPoolItems, { pillar: targetPillar, tier: targetTier, supportedTypes });
+  const isNuanceDuel = chosenType === 'nuance-duel';
+  const isClauseBuilder = chosenType === 'clause-builder';
+  const isTapToPunctuate = chosenType === 'tap-to-punctuate';
   let tierInstructions = '';
 
   if (isNuanceDuel) {
     const subType = Math.random() < 0.5 ? 'which-word-fits' : 'spot-the-difference';
     tierInstructions = `Nuance Duel (Synonym Differentiation Drill):
-Target word: "${targetWord}" (definition: "${definition || 'Target vocabulary word'}").
-User's dictionary pool: [${(dictionaryWords || []).join(', ')}].
+Target word: "${targetWord}" (definition: "${safeDefinition || 'Target vocabulary word'}").
 
 INSTRUCTIONS:
-1. Choose the BEST near-synonym of "${targetWord}".
-   MANDATORY: "synonymWord" MUST be a distinctly DIFFERENT word from "${targetWord}". Never repeat "${targetWord}". Prefer an authentic near-synonym from the user's dictionary pool above; if none fits, select a common, natural English near-synonym.
+1. Choose the BEST common, natural English near-synonym of "${targetWord}".
+   MANDATORY: "synonymWord" MUST be a distinctly DIFFERENT word from "${targetWord}". Never repeat "${targetWord}".
 2. Sub-type: "${subType}".
 
 For "which-word-fits":
@@ -750,18 +1175,69 @@ Return JSON:
   "nuanceExplanation": "2-sentence clear distinction of nuance and register.",
   "explanation": "Same as nuanceExplanation for UI consistency."
 }`;
+  } else if (isClauseBuilder) {
+    tierInstructions = `Clause Builder (Sentence Formation Drill for ${targetPillar}):
+Create ONE natural, idiomatic English sentence featuring "${targetWord}" that teaches a salient native sentence-formation pattern (e.g., introductory fronting, concessive contrast, appositive aside, participial opening, or parallel phrasing).
+Split the sentence into 4 ordered phrase/clause chunks in "clauses" so that joining them with single spaces produces the exact "targetSentence".
+RULES:
+1. "${targetWord}" MUST appear naturally inside one of the chunks.
+2. Each chunk must be 2-6 words long, with natural punctuation attached to the end of its chunk (e.g. "Although the manual seemed abstruse,").
+3. "featureTag": short 2-3 word label of the salient English pattern (e.g. "Concessive Fronting", "Appositive Aside", "Parallel Flow").
+4. "explanation": 1-2 friendly sentences explaining why this word order sounds effortless to a native ear.
+
+Return JSON:
+{
+  "type": "clause-builder",
+  "pillar": "${targetPillar}",
+  "tier": ${targetTier},
+  "level": ${userLevel},
+  "word": "${targetWord}",
+  "featureTag": "Concessive Fronting",
+  "instruction": "Tap the phrases in order to build a natural native sentence.",
+  "clauses": ["Chunk 1", "Chunk 2", "Chunk 3", "Chunk 4"],
+  "targetSentence": "Chunk 1 Chunk 2 Chunk 3 Chunk 4",
+  "explanation": "Why this sentence structure flows naturally."
+}`;
+  } else if (isTapToPunctuate) {
+    tierInstructions = `Tap-to-Punctuate (Interactive Punctuation & Cadence Drill):
+Create ONE natural English sentence featuring "${targetWord}" that has 1 or 2 critical punctuation pause points (e.g., introductory clause comma, semicolon pivot before "however", em-dash aside, or non-essential clause).
+Split the sentence into "segments" (2 or 3 text segments) around those punctuation pause points, and provide "correctMarks" (array of length segments.length - 1, each item one of ",", ";", "—", "none").
+RULES:
+1. "${targetWord}" MUST appear naturally in the sentence.
+2. Do NOT include the target punctuation marks at the boundaries inside "segments" (they go in "correctMarks").
+3. "targetSentence" must equal the segments joined with "correctMarks" cleanly.
+4. "featureTag": short label (e.g. "Semicolon Pivot", "Introductory Pause", "Em-Dash Aside", "Comma Splice Fix").
+5. "explanation": 1-2 friendly sentences explaining the breath pause rule without heavy jargon.
+
+Return JSON:
+{
+  "type": "tap-to-punctuate",
+  "pillar": "punctuation",
+  "tier": ${targetTier},
+  "level": ${userLevel},
+  "word": "${targetWord}",
+  "featureTag": "Semicolon Pivot",
+  "instruction": "Tap each pause slot to place the right punctuation mark.",
+  "segments": ["First clause", "second clause"],
+  "correctMarks": [";"],
+  "allowedMarks": ["none", ",", ";", "—"],
+  "targetSentence": "First clause; second clause",
+  "explanation": "Why these pauses guide the reader's breath."
+}`;
   } else {
     switch (targetTier) {
     case 1:
       tierInstructions = `Tier 1 (Spot & Fix / Ear Training):
-Create a clear, natural sentence featuring "${targetWord}" suitable for a Level ${userLevel} student.
-Introduce a subtle non-native slip specifically in ${targetPillar} (${pillarFocus}).${mistakeContext}${vocabContext}
-Provide 3 distinct complete sentence options.
+Create ONE base sentence featuring "${targetWord}" suitable for a Level ${userLevel} student, focused strictly on ${targetPillar} (${pillarFocus}).
+${pillarStrictRule}${mistakeContext}${vocabContext}
+Provide 3 variations of THAT SAME sentence in "options".
 MANDATORY RULES:
-1. All 3 options MUST naturally contain "${targetWord}".
-2. Exactly ONE option must be completely natural, rhythmic, and native.
+1. All 3 options MUST be variations of the SAME scenario/sentence and ALL 3 MUST naturally contain "${targetWord}". NEVER invent an unrelated 3rd sentence.
+2. Exactly ONE option must be completely natural, idiomatic, and grammatically/stylistically sound; the other two must clearly contain a ${targetPillar} flaw.
 3. "correctIndex" MUST be the 0-based integer index (0, 1, or 2) of the natural option.
-4. "explanation" must explain the native ear reason in simple, friendly words (why this version glides effortlessly).
+4. "clunkySentence" must equal one of the flawed options.
+5. "featureTag": short 2-4 word name of the English feature trained (e.g. "Past Tense Harmony", "Comma Splice Fix", "Natural Collocation").
+6. "explanation" must explain the native ear reason in simple, friendly words.
 
 Return JSON:
 {
@@ -770,7 +1246,8 @@ Return JSON:
   "tier": 1,
   "level": ${userLevel},
   "word": "${targetWord}",
-  "clunkySentence": "The sentence with the subtle slip",
+  "featureTag": "Short feature name",
+  "clunkySentence": "One of the flawed options",
   "options": ["Option 0", "Option 1", "Option 2"],
   "correctIndex": 1,
   "explanation": "Why the natural option glides effortlessly"
@@ -778,15 +1255,16 @@ Return JSON:
       break;
 
     case 2:
-      tierInstructions = `Tier 2 (Sentence Polish / Tap-to-Swap):
+      tierInstructions = `Tier 2 (Sentence Polish / Spot & Swap):
 Create an articulate sentence featuring the target word "${targetWord}".
-Select ONE connector, preposition, transition word, or punctuation marker to be the swappable slot that tunes ${targetPillar} (${pillarFocus}).${mistakeContext}${vocabContext}
+Select ONE weak/clunky connector, preposition, transition phrase, or punctuation marker to be the swappable slot that tunes ${targetPillar} (${pillarFocus}).
+${pillarStrictRule}${mistakeContext}${vocabContext}
 CRITICAL RULES:
 1. "${targetWord}" MUST appear intact in either "beforeText" or "afterText". NEVER omit it.
-2. "currentWeakToken" MUST NOT be "${targetWord}". It must be a weak or clunky connector (e.g. "and", "because of", "since", "so then", "however").
-3. "swappableTokens" must be an array of exactly 3 options for that connector slot.
-4. "correctToken" must be the single choice that produces effortless cadence and native polish.
-5. "beforeText" + "correctToken" + "afterText" must equal "polishedSentence".
+2. "currentWeakToken" MUST NOT be "${targetWord}". It must be a clearly clunky/wrong phrase for this ${targetPillar} rule (e.g. "so then", "in spite of", "and therefore").
+3. "swappableTokens" must be an array of exactly 3 distinct, grammatically compatible replacements (or keep 1 decoy + 1 best fix + 1 okay-but-clunky option) where ONLY "correctToken" produces a truly natural, properly punctuated sentence when placed directly between "beforeText" and "afterText".
+4. Make sure commas/spaces around "beforeText" and "afterText" match "correctToken" cleanly so "beforeText" + "correctToken" + "afterText" === "polishedSentence" with zero missing commas!
+5. "distractorSpans": pick 2 short clean phrases that ACTUALLY appear verbatim in "beforeText" or "afterText" so the user has to spot which phrase in the sentence is the clunky one!
 
 Return JSON:
 {
@@ -795,25 +1273,26 @@ Return JSON:
   "tier": 2,
   "level": ${userLevel},
   "word": "${targetWord}",
-  "beforeText": "Text before the slot (containing '${targetWord}' if afterText does not)",
-  "afterText": "Text after the slot (containing '${targetWord}' if beforeText does not)",
-  "currentWeakToken": "the clunky connector",
+  "featureTag": "Transition Polish",
+  "beforeText": "Text before the slot (with trailing space/comma as needed)",
+  "afterText": "Text after the slot (with leading space/comma as needed)",
+  "currentWeakToken": "the clunky phrase",
+  "distractorSpans": ["clean phrase 1", "clean phrase 2"],
   "swappableTokens": ["token1", "token2", "token3"],
-  "correctToken": "the polished connector",
+  "correctToken": "the polished phrase",
   "polishedSentence": "Complete polished sentence containing '${targetWord}'",
-  "explanation": "Why this connector creates natural breath and rhythm"
+  "explanation": "Why this change creates natural native cadence"
 }`;
       break;
 
     case 3:
       tierInstructions = `Tier 3 (Sentence Crafting / Vault Rehabilitation):
 Provide a supportive rehabilitation prompt requiring the student to rewrite a clunky sentence into a clean, native sentence.
-The prompt must encourage using the target word "${targetWord}" and focus on ${targetPillar} (${pillarFocus}).${mistakeContext}${vocabContext}
-The user will submit a free-text sentence.
+Focus on ${targetPillar} (${pillarFocus}) while encouraging the target word "${targetWord}".${mistakeContext}${vocabContext}
 
 CRITICAL RULES:
-1. "challenge" must be ${vaultMistake && vaultMistake.originalSentence ? JSON.stringify(vaultMistake.originalSentence) : `"An awkward, clunky sentence that needs rehabilitation using ${targetWord}"`}.
-2. "hint" must be a supportive spotlight clue on how to reframe it with clarity.
+1. "challenge" must be ${vaultMistake && vaultMistake.originalSentence ? JSON.stringify(vaultMistake.originalSentence) : `"A realistic clunky sentence with a ${targetPillar} flaw using ${targetWord}"`}.
+2. "hint" must be a gentle clue about WHAT to watch for WITHOUT writing out the corrected sentence! NEVER spoil the exact repaired sentence in "hint".
 3. "samplePolished" must be an inspiring exemplar sentence using "${targetWord}".
 
 Return JSON:
@@ -823,8 +1302,9 @@ Return JSON:
   "tier": 3,
   "level": ${userLevel},
   "word": "${targetWord}",
+  "featureTag": "Sentence Rehab",
   "challenge": ${vaultMistake && vaultMistake.originalSentence ? JSON.stringify(vaultMistake.originalSentence) : `"A realistic clunky sentence using ${targetWord}"`},
-  "hint": "Gentle spotlight clue",
+  "hint": "Gentle clue without giving away the exact answer",
   "samplePolished": "Polished native exemplar sentence using ${targetWord}"
 }`;
       break;
@@ -834,9 +1314,10 @@ Return JSON:
       tierInstructions = `Tier 4 (Creative Synthesis):
 Create an evocative writing scenario inviting the user to craft an original sentence using "${targetWord}".
 CRITICAL RULES:
-1. "prompt": A vivid situation or relatable moment.
-2. "guideline": A specific stylistic goal for ${targetPillar}.
-3. "samplePolished": A masterfully crafted sentence demonstrating rich native vocabulary and cadence.
+1. "prompt": A vivid, relatable situation.
+2. "guideline": A concrete stylistic goal for ${targetPillar} (e.g. "Open with a brief 'When...' or 'Although...' clause and land the main thought cleanly.").
+3. "featureTag": short name of the native feature practiced (e.g. "Rhythmic Contrast", "Vivid Collocation").
+4. "samplePolished": A masterfully crafted sentence demonstrating rich native vocabulary and cadence.
 
 Return JSON:
 {
@@ -845,6 +1326,7 @@ Return JSON:
   "tier": 4,
   "level": ${userLevel},
   "word": "${targetWord}",
+  "featureTag": "Native Craft",
   "prompt": "Evocative scenario prompt",
   "guideline": "Stylistic goal for ${targetPillar}",
   "samplePolished": "Exemplar sentence using ${targetWord}"
@@ -855,92 +1337,78 @@ Return JSON:
 
   const prompt = `Pillar: "${targetPillar}" | Word: "${targetWord}" (Definition: ${definition || 'General vocabulary'})
 Student Level: Level ${userLevel}
-Goal: Help the student write clear, natural, and confident English sentences.
+Goal: Help the student build native-like English instincts for sentence formation, grammar, flow, context, and punctuation.
 
 Rules:
-${userLevel <= 2 || targetTier <= 2 ? '- Write clean, natural, and accessible modern English prose without high-register obscurity or archaic connectors.\n- Keep sentences under 16 words and easily readable in one natural breath.' : '- Write elevated, natural English prose (classic editorial/British/American style).\n- Rich vocabulary and varied cadence.'}
-- Avoid grammatical jargon (never say "subordinating conjunction" or "comma splice"). Focus on breath, harmony, and rhythm.
+${userLevel <= 2 || targetTier <= 2 ? '- Write clean, natural, idiomatic modern English prose without archaic connectors ("wherefore", "albeit" at Lvl 1).\n- Keep sentences under 18 words and easily readable in one natural breath.' : '- Write elevated, natural editorial English prose with varied cadence and authentic collocations.'}
+- Avoid heavy grammatical jargon; focus on native ear, breath, clarity, and structure.
+- Also include optional "habitKey" matching ONE of: "clause-stacking", "comma-splice", "breath-trap", "bottom-heavy", "tense-drift", "subject-verb-split", "literal-collocation", "other".
 
 ${tierInstructions}`;
 
   try {
-    const response = await getAI().models.generateContent({
-      model: MODEL_NAME,
-      contents: prompt,
-      config: {
-        systemInstruction: "You are an inspiring English writing mentor designing progressive sentence craft exercises.",
-        responseMimeType: 'application/json',
-        maxOutputTokens: 800
-      }
-    });
-
-    const parsed = JSON.parse(response.text);
-    parsed.word = targetWord;
-    parsed.pillar = targetPillar;
-    parsed.tier = targetTier;
-    parsed.level = userLevel;
-    if (vaultMistake && vaultMistake.id) {
-      parsed.vaultMistakeId = vaultMistake.id;
-    }
-
-    // Server-side safety: Nuance Duel validation & sanitization
-    if (parsed.type === 'nuance-duel') {
-      const synClean = (parsed.synonymWord || '').toLowerCase().trim();
-      const targetClean = targetWord.toLowerCase().trim();
-      if (!synClean || synClean === targetClean) {
-        throw new Error("Nuance Duel AI returned identical synonym or missing synonym.");
-      }
-
-      if (!parsed.subType || (parsed.subType !== 'which-word-fits' && parsed.subType !== 'spot-the-difference')) {
-        parsed.subType = parsed.sentence2 ? 'spot-the-difference' : 'which-word-fits';
-      }
-
-      // First normalize any sequence of 2+ underscores to exactly 8 underscores
-      if (parsed.sentence1) {
-        parsed.sentence1 = parsed.sentence1.replace(/_{2,}/g, '________');
-      }
-      if (parsed.sentence2) {
-        parsed.sentence2 = parsed.sentence2.replace(/_{2,}/g, '________');
-      }
-
-      // Ensure sentence1 contains blank ________
-      if (parsed.sentence1 && !parsed.sentence1.includes('________')) {
-        const maskRegex = new RegExp(`\\b(${targetClean}|${synClean})\\b`, 'i');
-        parsed.sentence1 = maskRegex.test(parsed.sentence1)
-          ? parsed.sentence1.replace(maskRegex, '________')
-          : `The situation called for a ________ approach rather than rushed reactions.`;
-      }
-
-      // Ensure sentence2 contains blank ________ if spot-the-difference
-      if (parsed.subType === 'spot-the-difference') {
-        if (!parsed.sentence2 || !parsed.sentence2.includes('________')) {
-          const maskRegex2 = new RegExp(`\\b(${targetClean}|${synClean})\\b`, 'i');
-          parsed.sentence2 = (parsed.sentence2 && maskRegex2.test(parsed.sentence2))
-            ? parsed.sentence2.replace(maskRegex2, '________')
-            : `His ________ demeanor left no room for compromise.`;
+    const genFn = async () => {
+      const response = await getAI().models.generateContent({
+        model: MODEL_NAME,
+        contents: prompt,
+        config: {
+          systemInstruction: "You are an inspiring native-English writing coach designing accurate, unambiguous sentence craft exercises.",
+          responseMimeType: 'application/json',
+          maxOutputTokens: 900
         }
+      });
+
+      const parsed = JSON.parse(response.text);
+      parsed.word = targetWord;
+      parsed.pillar = targetPillar;
+      parsed.tier = targetTier;
+      parsed.level = userLevel;
+
+      // Full parity validation against client craft.js + fallback fingerprint check
+      const validated = validateCraftExercise(parsed, targetPillar, targetTier, targetWord);
+      if (!validated.ok) {
+        throw new Error(`Craft validation failed: ${validated.reason}`);
       }
 
-      // Harmonize answer mapping
-      parsed.correctWord = parsed.correctWord || parsed.correctMapping?.sentence1 || targetWord;
-      parsed.correctMapping = parsed.correctMapping || {
-        sentence1: parsed.correctWord,
-        sentence2: parsed.synonymWord
+      if (poolKey) {
+        const stored = await putExerciseVariant(
+          db,
+          FieldValue,
+          poolKey,
+          { pillar: targetPillar, tier: targetTier, level: userLevel, cleanWord, word: targetWord },
+          validated
+        );
+        return {
+          ...stored.payload,
+          pillar: targetPillar,
+          tier: targetTier,
+          level: userLevel,
+          word: targetWord,
+          habitKey: stored.habitKey || '',
+          vaultMistakeId: null,
+          cacheRef: { collection: CACHE_COLLECTIONS.exercises, id: stored.id }
+        };
+      }
+
+      return {
+        ...validated.payload,
+        pillar: targetPillar,
+        tier: targetTier,
+        level: userLevel,
+        word: targetWord,
+        habitKey: validated.habitKey || '',
+        vaultMistakeId: targetTier === 3 && vaultMistake?.id ? vaultMistake.id : null
       };
-      parsed.explanation = parsed.explanation || parsed.nuanceExplanation || `Notice the distinct registers and contexts of "${targetWord}" vs "${parsed.synonymWord}".`;
-      parsed.nuanceExplanation = parsed.nuanceExplanation || parsed.explanation;
-    }
+    };
 
-    // Server-side safety: ensure targetWord is present in standard Tier 2
-    if (targetTier === 2 && parsed.type !== 'nuance-duel') {
-      const fullText = `${parsed.beforeText || ''} ${parsed.afterText || ''}`.toLowerCase();
-      if (!fullText.includes(targetWord.toLowerCase())) {
-        parsed.beforeText = `Regarding the ${targetWord}, ${parsed.beforeText || ''}`;
-        parsed.polishedSentence = `Regarding the ${targetWord}, ${parsed.polishedSentence || ''}`;
-      }
-    }
+    const result = poolKey
+      ? await singleFlight(`craft:${poolKey}:${chosenType}`, genFn)
+      : await genFn();
 
-    return parsed;
+    if (result?.cacheRef?.id) {
+      await appendSeenId(db, FieldValue, uid, 'exercise', result.cacheRef.id);
+    }
+    return result;
   } catch (error) {
     console.error("Craft generation error:", error);
     // Graceful fallback incorporating target word with exact tier-appropriate schema
@@ -1005,21 +1473,97 @@ ${tierInstructions}`;
 exports.evaluateCraftSubmission = onCall({ cors: true, memory: "512MiB", maxInstances: 10 }, async (request) => {
   if (!request.auth) throw new HttpsError('unauthenticated', 'User must be logged in.');
 
-  const { pillar, tier, word, challengePrompt, submission, attemptNumber, userLevel: rawLevel = 1 } = request.data;
+  const { pillar, tier, word, challengePrompt, submission, attemptNumber, userLevel: rawLevel = 1, samplePolished = '' } = request.data;
   if (!submission) throw new HttpsError('invalid-argument', 'Submission is required.');
 
+  const numericTier = Number(tier) || 3;
   const userLevel = Math.min(5, Math.max(1, parseInt(rawLevel, 10) || 1));
+  const targetXp = numericTier === 1 ? 15 : numericTier === 2 ? 20 : numericTier === 3 ? 25 : 35;
 
-  const prompt = `Pillar: "${pillar}" | Target Word: "${word}" | Tier: ${tier} | Student Level: Level ${userLevel}
-Challenge Prompt: "${challengePrompt || 'Rewrite clearly'}"
+  const subNorm = normalizeComparableSentence(submission);
+  const chalNorm = normalizeComparableSentence(challengePrompt);
+  const modelNorm = normalizeComparableSentence(samplePolished);
+  const requireTargetWord = word && (
+    numericTier !== 3 ||
+    containsTargetWord(word, challengePrompt || '') ||
+    containsTargetWord(word, samplePolished || '')
+  );
+
+  // Deterministic pre-checks before calling Gemini
+  if (countWords(submission) < 4) {
+    return {
+      isMastered: false,
+      feedback: "Write a complete sentence of at least 4 words so I can coach your phrasing.",
+      nudge: word ? `Expand this into a full thought using "${word}".` : "Try writing a complete sentence.",
+      cadenceNotes: "",
+      polishedVersion: samplePolished || "",
+      xpAwarded: 0,
+      errorTags: ['incomplete'],
+      habitKey: "",
+      structuralDiagnosis: "This submission is too short to evaluate as a complete sentence.",
+      ruleOfThumb: ""
+    };
+  }
+  if (numericTier === 3 && chalNorm && subNorm === chalNorm) {
+    return {
+      isMastered: false,
+      feedback: "That matches the original clunky sentence — try rewriting it to smooth out the flaw.",
+      nudge: "Adjust the wording or punctuation to fix the original slip.",
+      cadenceNotes: "",
+      polishedVersion: samplePolished || "",
+      xpAwarded: 0,
+      errorTags: [pillar || 'flow'],
+      habitKey: "",
+      structuralDiagnosis: "No edits were made to the original sentence.",
+      ruleOfThumb: ""
+    };
+  }
+  if (requireTargetWord && !containsTargetWord(word, submission)) {
+    return {
+      isMastered: false,
+      feedback: `Good try, but make sure to include "${word}" (or a natural form of it) in your sentence.`,
+      nudge: `Work "${word}" right into your revision.`,
+      cadenceNotes: "",
+      polishedVersion: samplePolished || "",
+      xpAwarded: 0,
+      errorTags: [pillar || 'context'],
+      habitKey: "",
+      structuralDiagnosis: `The target word "${word}" is missing.`,
+      ruleOfThumb: ""
+    };
+  }
+  if (modelNorm && subNorm === modelNorm && subNorm !== chalNorm) {
+    return {
+      isMastered: true,
+      feedback: "Spot on! You nailed the exact revision with clean, natural rhythm.",
+      nudge: "",
+      cadenceNotes: "Clear and natural cadence.",
+      polishedVersion: submission.trim(),
+      xpAwarded: targetXp,
+      errorTags: [],
+      habitKey: "",
+      structuralDiagnosis: "",
+      ruleOfThumb: ""
+    };
+  }
+
+  const taskContext = numericTier === 3
+    ? `Task Type: Tier 3 Vault Rehabilitation. The student was shown the FLAWED sentence "${challengePrompt || ''}" and asked to rewrite it to fix the error cleanly.${samplePolished ? ` Reference acceptable revision: "${samplePolished}".` : ''}
+IMPORTANT EVALUATION RULE FOR TIER 3: If the student fixed the grammatical/stylistic flaw and produced a natural, grammatically sound sentence conveying the idea, you MUST set "isMastered": true. Do NOT reject a valid, natural fix just because an optional stylistic tweak could be suggested — put any optional polish in "polishedVersion" while keeping "isMastered": true.`
+    : `Task Type: Tier ${numericTier} Creative Prompt ("${challengePrompt || 'Write clearly'}").`;
+
+  const prompt = `Pillar: "${pillar}" | Target Word: "${word}" | Tier: ${numericTier} | Student Level: Level ${userLevel}
+${taskContext}
 Student Submission: "${submission}" (Attempt ${attemptNumber || 1})
 
 Evaluate whether the student achieved good ${pillar} and natural expression.
 MANDATORY CHECKS:
-1. Target Word Check: Does the submission contain "${word}" (or a direct grammatical inflection like plural, tense, or adverbial form)? If missing, isMastered MUST BE false, and nudge must gently remind them to include the word "${word}".
-${userLevel <= 2
-  ? '2. Semantic Clarity & Meaning: Is the sentence clear and does it use the target word properly? If it conveys the thought clearly, mark isMastered: true. Do NOT penalize simple vocabulary, missing commas, or slight non-native phrasing.'
-  : '2. Native Harmony: Is the sentence grammatically sound, natural, and free of awkward phrasing?'}
+1. Target Word Check: ${requireTargetWord
+  ? `Does the submission contain "${word}" (or a direct grammatical inflection / US-UK spelling variant)? If missing, isMastered MUST BE false, and nudge must gently remind them to include "${word}".`
+  : `For this Tier 3 rehabilitation slip, focus on whether the rewritten sentence fixes the flaw clearly and naturally.`}
+${userLevel <= 2 || numericTier === 3
+  ? '2. Semantic Clarity & Correctness: Is the sentence clear, grammatically sound, and does it resolve the slip naturally? If yes, mark isMastered: true. Do NOT nitpick valid stylistic choices or punctuation preferences.'
+  : '2. Native Harmony: Is the sentence grammatically sound, natural, and free of awkward phrasing? If yes, mark isMastered: true.'}
 3. Length: Is it a complete, expressive sentence (at least 4 words)?
 
 If isMastered is false:
@@ -1039,12 +1583,13 @@ Return JSON:
   "feedback": "2-3 conversational sentences on what sounds natural or how to elevate it",
   "nudge": "Gentle spotlight hint if not mastered; otherwise ''",
   "cadenceNotes": "Short 1-sentence note on rhythm and breath",
-  "polishedVersion": "Inspiring native-sounding version using ${word}",
-  "xpAwarded": integer (${tier === 1 ? 15 : tier === 2 ? 20 : tier === 3 ? 25 : 35} if mastered, 0 if not mastered),
-  "errorTags": ["${pillar}"],
-  "habitKey": "clause-stacking" | "comma-splice" | "breath-trap" | "tense-drift" | "subject-verb-split" | "bottom-heavy" | "literal-collocation" | "other",
+  "salientFeature": "Short 2-4 word name of the native English feature used or trained (e.g. 'Past Tense Harmony', 'Comma Splice Fix', 'Concessive Fronting')",
+  "polishedVersion": "Inspiring native-sounding version${word ? ` using ${word}` : ''}",
+  "xpAwarded": integer (${targetXp} if mastered, 0 if not mastered),
+  "errorTags": [],
+  "habitKey": "" | "clause-stacking" | "comma-splice" | "breath-trap" | "tense-drift" | "subject-verb-split" | "bottom-heavy" | "literal-collocation" | "other",
   "structuralDiagnosis": "1 concise sentence explaining the physical/syntactic friction (or '' if mastered)",
-  "ruleOfThumb": "1 memorable rule of thumb or ear test (or '' if mastered)"
+  "ruleOfThumb": "1 memorable rule of thumb or ear test"
 }`;
 
   try {
@@ -1052,13 +1597,24 @@ Return JSON:
       model: MODEL_NAME,
       contents: prompt,
       config: {
-        systemInstruction: "You are a warm, supportive writing mentor helping students develop an ear for native English cadence and phrasing. Be precise and diagnostic when evaluating sentence structure.",
+        systemInstruction: "You are a warm, supportive writing mentor helping students develop an ear for native English cadence and phrasing. Be accurate and fair: accept grammatically sound, natural sentences as mastered without nitpicking.",
         responseMimeType: 'application/json',
         maxOutputTokens: 450
       }
     });
 
-    return JSON.parse(response.text);
+    const parsed = JSON.parse(response.text);
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.isMastered) {
+        parsed.errorTags = [];
+        parsed.nudge = parsed.nudge || '';
+        parsed.structuralDiagnosis = '';
+        parsed.habitKey = '';
+      } else if (!Array.isArray(parsed.errorTags) || parsed.errorTags.length === 0) {
+        parsed.errorTags = [pillar || 'flow'];
+      }
+    }
+    return parsed;
   } catch (error) {
     console.error("Craft evaluation error:", error);
     return {
@@ -1067,13 +1623,181 @@ Return JSON:
       nudge: "",
       cadenceNotes: "Natural conversational rhythm.",
       polishedVersion: submission,
-      xpAwarded: 20,
-      errorTags: [pillar || "flow"],
-      habitKey: "other",
+      xpAwarded: targetXp,
+      errorTags: [],
+      habitKey: "",
       structuralDiagnosis: "",
       ruleOfThumb: ""
     };
   }
 });
-// Force redeploy
-// forced reload
+
+exports.generatePracticeHints = onCall({ cors: true, memory: "512MiB", maxInstances: 10 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'User must be logged in.');
+
+  const word = sanitizeTextInput(request.data?.word, INPUT_LIMITS.wordMax);
+  const definition = sanitizeTextInput(request.data?.definition, INPUT_LIMITS.definitionMax);
+  const wordFamily = Array.isArray(request.data?.wordFamily) ? request.data.wordFamily.slice(0, 10) : [];
+  const dictionaryWords = sanitizeDictionaryWords(request.data?.dictionaryWords, word, 20);
+  const rawLevel = request.data?.userLevel ?? 1;
+
+  if (!word) {
+    throw new HttpsError('invalid-argument', 'Word is required.');
+  }
+
+  const userLevel = Math.min(5, Math.max(1, parseInt(rawLevel, 10) || 1));
+  const spec = LEVEL_SPECS[userLevel];
+  const minHintWords = userLevel <= 1 ? 7 : 8;
+  const maxHintWords = userLevel <= 1 ? 12 : 14;
+  const forbidden = new Set(
+    [word, ...wordFamily]
+      .map(w => String(w || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const deckPool = dictionaryWords.filter(w => w.length >= 3 && !forbidden.has(w.toLowerCase()));
+  const cleanWord = normalizeLookupKey(word);
+  const db = admin.firestore();
+
+  const buildResponse = (slots, cacheId = null) => ({
+    factual: slots.factual || '',
+    personal: slots.personal || '',
+    question: slots.question || '',
+    usedDictionaryWords: {
+      factual: findUsedDictionaryWords(deckPool, slots.factual || ''),
+      personal: findUsedDictionaryWords(deckPool, slots.personal || ''),
+      question: findUsedDictionaryWords(deckPool, slots.question || '')
+    },
+    ...(cacheId ? { cacheRef: { collection: CACHE_COLLECTIONS.practiceHints, id: cacheId } } : {})
+  });
+
+  try {
+    // 1. Global cache hit (requires complete 3/3 valid slots so partial failures never lock in!)
+    if (cleanWord) {
+      const hit = await getPracticeHintsDoc(db, cleanWord, userLevel);
+      if (hit?.doc) {
+        recordHit(CACHE_COLLECTIONS.practiceHints, hit.id);
+        await maybeFlushHits(db, FieldValue);
+        return buildResponse(hit.doc, hit.id);
+      }
+    }
+
+    // 2. Cold miss: generate generic level-calibrated prompts (NO private contextSentence/dictionaryWords in prompt)
+    const hintsKey = cleanWord ? buildHintsKey(cleanWord, userLevel) : null;
+    const familyNote = wordFamily.length > 0
+      ? ` Also avoid its related forms: ${wordFamily.slice(0, 8).join(', ')}.`
+      : '';
+
+    const generated = await singleFlight(`hints:${hintsKey || word.toLowerCase()}`, async () => {
+      const prompt = `Target vocabulary word to practice: "${word}"${definition ? ` (meaning: ${definition})` : ''}.
+Student English Level: Level ${userLevel} (${spec.rank} · ${spec.cefr}).
+Target Length: STRICTLY ${minHintWords}–${maxHintWords} words per sentence. Keep every prompt crisp, punchy, and easy to read in one breath — no extra filler clauses.
+Vocabulary Ceiling: ${spec.vocabCeiling}
+Syntax Rule: ${userLevel <= 1 ? spec.syntaxRule : 'Direct, natural single or two-part sentence without rambling nested clauses.'}
+
+Create 3 distinct starter prompts (factual, personal, question) that express an idea the student can rewrite using "${word}".
+CRITICAL CONTENT RULES:
+- Make each prompt carry genuine general-awareness value or a concrete real-life insight across 3 DIFFERENT everyday/world domains (e.g., science & nature, psychology & human behavior, history & society, economics & work, technology & design, health & habits). Avoid bland generic filler.
+- NEVER use "${word}" or any inflection of it in any prompt.${familyNote}
+- NEVER use blanks or underscores (no "____"). Write complete, natural prose/questions.
+
+Return JSON:
+{
+  "factual": string (a concrete, informative real-world fact or insight),
+  "personal": string (a vivid, relatable everyday work or life observation),
+  "question": string (a sharp, natural conversational question ending with "?")
+}`;
+
+      const response = await getAI().models.generateContent({
+        model: MODEL_NAME,
+        contents: prompt,
+        config: {
+          systemInstruction: "You are an insightful English writing coach who crafts engaging, level-appropriate real-world sentences without ever spoiling the target vocabulary word.",
+          responseMimeType: 'application/json',
+          maxOutputTokens: 400
+        }
+      });
+
+      const parsed = JSON.parse(response.text);
+      const validated = validatePracticeHints(parsed, word, wordFamily);
+      // Only persist globally when ALL 3 slots are valid (complete: true) so partial outputs never poison future users
+      if (validated.complete && cleanWord) {
+        await setPracticeHintsDoc(db, FieldValue, cleanWord, userLevel, validated.value, true);
+        return { slots: validated.value, cacheId: hintsKey };
+      }
+      return { slots: validated.value || { factual: '', personal: '', question: '' }, cacheId: null };
+    });
+
+    return buildResponse(generated.slots, generated.cacheId);
+  } catch (error) {
+    console.error("Error generating practice hints:", error);
+    throw new HttpsError('internal', 'Failed to generate practice hints');
+  }
+});
+
+/* ── Global Cache Quality Reporting & Auto-Quarantine ─────── */
+exports.reportCachedItem = onCall({ cors: true, memory: "256MiB", maxInstances: 5 }, async (request) => {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'User must be logged in.');
+
+  const targetCollection = String(request.data?.targetCollection || '').trim();
+  const targetDocId = String(request.data?.targetDocId || '').trim();
+  const reason = String(request.data?.reason || 'other').trim();
+  const note = sanitizeTextInput(request.data?.note, INPUT_LIMITS.reportNoteMax);
+
+  if (!REPORTABLE_COLLECTIONS.has(targetCollection)) {
+    throw new HttpsError('invalid-argument', 'Invalid targetCollection.');
+  }
+  if (!targetDocId || targetDocId.length > 160 || targetDocId.includes('/')) {
+    throw new HttpsError('invalid-argument', 'Invalid targetDocId.');
+  }
+  if (!ALLOWED_REPORT_REASONS.has(reason)) {
+    throw new HttpsError('invalid-argument', 'Invalid report reason.');
+  }
+
+  const db = admin.firestore();
+  const reporterUid = request.auth.uid;
+
+  // Dedupe: 1 flag vote per user per cached item
+  const existing = await db
+    .collection(CACHE_COLLECTIONS.reports)
+    .where('targetCollection', '==', targetCollection)
+    .where('targetDocId', '==', targetDocId)
+    .where('reporterUid', '==', reporterUid)
+    .limit(1)
+    .get();
+
+  if (!existing.empty) {
+    return { recorded: false, duplicate: true };
+  }
+
+  const targetRef = db.collection(targetCollection).doc(targetDocId);
+  const reportRef = db.collection(CACHE_COLLECTIONS.reports).doc();
+
+  const outcome = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(targetRef);
+    tx.set(reportRef, {
+      targetCollection,
+      targetDocId,
+      reporterUid,
+      reason,
+      note,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    if (!snap.exists) return { status: 'missing', flagCount: 0 };
+
+    const nextCount = (Number(snap.data()?.flagCount) || 0) + 1;
+    let nextStatus = snap.data()?.status || 'active';
+    if (nextCount >= FLAG_THRESHOLDS.quarantined) {
+      nextStatus = 'quarantined';
+    } else if (nextCount >= FLAG_THRESHOLDS.flagged && nextStatus === 'active') {
+      nextStatus = 'flagged';
+    }
+    tx.set(targetRef, { flagCount: nextCount, status: nextStatus, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    return { status: nextStatus, flagCount: nextCount };
+  });
+
+  if (outcome.status === 'quarantined') {
+    evictFromCaches(targetCollection, targetDocId);
+  }
+
+  return { recorded: true, duplicate: false, ...outcome };
+});

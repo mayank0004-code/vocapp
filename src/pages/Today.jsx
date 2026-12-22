@@ -111,6 +111,22 @@ function StreakStrip({ stats = {} }) {
   );
 }
 
+const hasTargetWord = (targetWord, text) => {
+  if (!targetWord || !text) return false;
+  const target = targetWord.toLowerCase().trim();
+  let wordRegex;
+  if (target.length > 3 && target.endsWith('e')) {
+    const stem = target.slice(0, -1);
+    wordRegex = new RegExp(`\\b${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+  } else if (target.length > 3 && /[^aeiou]y$/i.test(target)) {
+    const stem = target.slice(0, -1);
+    wordRegex = new RegExp(`\\b${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(y|ies|ied|ying|is|iz)?`, 'i');
+  } else {
+    wordRegex = new RegExp(`\\b${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i');
+  }
+  return wordRegex.test(text);
+};
+
 /* ── Practice Modal (steps 1-3) ─────────────────────────────── */
 function PracticeModal({ wordData, onComplete, onClose, currentUser, onInfoClick }) {
   const [step, setStep]           = useState(1);
@@ -153,14 +169,17 @@ function PracticeModal({ wordData, onComplete, onClose, currentUser, onInfoClick
   }, [onClose]);
 
   const stepConfig = [
-    { label: 'Factual sentence', key: 'factualSentence',  hint: wordData?.practiceHints?.factual   || `State a fact using "${wordData?.word}"…` },
-    { label: 'Personal sentence', key: 'personalSentence', hint: wordData?.practiceHints?.personal  || `Relate "${wordData?.word}" to your own life…` },
-    { label: 'Ask a question',    key: 'questionSentence', hint: wordData?.practiceHints?.question  || `Ask a question containing "${wordData?.word}"…` },
+    { label: 'Factual sentence', key: 'factualSentence',  hint: wordData?.practiceHints?.factual || '', task: `State a fact using "${wordData?.word}"…` },
+    { label: 'Personal sentence', key: 'personalSentence', hint: wordData?.practiceHints?.personal || '', task: `Relate "${wordData?.word}" to your own life…` },
+    { label: 'Ask a question',    key: 'questionSentence', hint: wordData?.practiceHints?.question || '', task: `Ask a question containing "${wordData?.word}"…` },
   ];
   const cfg = stepConfig[step - 1];
 
   const handleAdvanceWithModel = async () => {
-    const modelSentence = coachingState.coachData?.reframedSentence || input.trim();
+    const coachReframed = coachingState.coachData?.reframedSentence;
+    const modelSentence = (coachReframed && hasTargetWord(wordData?.word, coachReframed))
+      ? coachReframed
+      : (wordData?.example || coachReframed || input.trim());
     const newSentences = { ...sentences, [cfg.key]: modelSentence };
     setSentences(newSentences);
     setInput('');
@@ -189,10 +208,7 @@ function PracticeModal({ wordData, onComplete, onClose, currentUser, onInfoClick
     }
 
     // 2. Word presence check: Target word (or stem)
-    const target = (wordData?.word || '').toLowerCase().trim();
-    const stem = target.endsWith('e') && target.length > 3 ? target.slice(0, -1) : target;
-    const wordRegex = new RegExp(`\\b${stem}`, 'i');
-    if (target && !wordRegex.test(trimmedInput)) {
+    if (wordData?.word && !hasTargetWord(wordData.word, trimmedInput)) {
       if (navigator.vibrate) navigator.vibrate([50, 50, 50]);
       setFeedback({ type: 'error', message: `Remember to include the word "${wordData.word}" in your sentence.` });
       return;
@@ -219,7 +235,8 @@ function PracticeModal({ wordData, onComplete, onClose, currentUser, onInfoClick
         trimmedInput,
         mistakePatterns,
         isRevision,
-        diagnosedHabit
+        diagnosedHabit,
+        cfg.hint || ''
       );
 
       await savePracticeResult(currentUser.uid, ev.isCorrect, ev.errorTags, {
@@ -361,7 +378,7 @@ function PracticeModal({ wordData, onComplete, onClose, currentUser, onInfoClick
         </div>
 
         {/* Sentence to rewrite prompt card */}
-        {cfg.hint && (
+        {cfg.hint ? (
           <div style={{
             marginBottom: 'var(--sp-3)',
             padding: 'var(--sp-3) var(--sp-4)',
@@ -374,6 +391,21 @@ function PracticeModal({ wordData, onComplete, onClose, currentUser, onInfoClick
             </p>
             <p style={{ margin: 0, fontSize: 'var(--type-sm)', color: 'var(--text-primary)', fontStyle: 'italic', lineHeight: 1.5 }}>
               "{cfg.hint}"
+            </p>
+          </div>
+        ) : (
+          <div style={{
+            marginBottom: 'var(--sp-3)',
+            padding: 'var(--sp-3) var(--sp-4)',
+            background: 'rgba(0,113,227,0.06)',
+            borderRadius: 'var(--radius-md)',
+            borderLeft: '3px solid var(--accent-color)',
+          }}>
+            <p className="t-label" style={{ marginBottom: 4, color: 'var(--accent-color)' }}>
+              Your task
+            </p>
+            <p style={{ margin: 0, fontSize: 'var(--type-sm)', color: 'var(--text-primary)', lineHeight: 1.5 }}>
+              {cfg.task}
             </p>
           </div>
         )}
@@ -463,40 +495,48 @@ function PracticeModal({ wordData, onComplete, onClose, currentUser, onInfoClick
                 </button>
               </div>
             ) : (
-              <div style={{
-                marginTop: 'var(--sp-2)',
-                padding: 'var(--sp-3)',
-                background: 'rgba(52, 199, 89, 0.08)',
-                borderRadius: 'var(--radius-sm)',
-                borderLeft: '3px solid var(--color-success)',
-              }}>
-                <p className="t-label" style={{ color: 'var(--color-success)', marginBottom: 4 }}>
-                  ✨ Coach's Example
-                </p>
-                <p style={{ margin: '0 0 var(--sp-2)', fontSize: 'var(--type-sm)', color: 'var(--text-primary)', fontStyle: 'italic', lineHeight: 1.45 }}>
-                  "{coachingState.coachData.reframedSentence}"
-                </p>
-                <div style={{ display: 'flex', gap: 'var(--sp-2)' }}>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ flex: 1, padding: 'var(--sp-2)', fontSize: 'var(--type-xs)' }}
-                    onClick={() => {
-                      setInput(coachingState.coachData.reframedSentence);
-                    }}
-                  >
-                    Copy & Adapt
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ flex: 1, padding: 'var(--sp-2)', fontSize: 'var(--type-xs)' }}
-                    onClick={handleAdvanceWithModel}
-                  >
-                    Advance to Next
-                  </button>
-                </div>
-              </div>
+              (() => {
+                const coachReframed = coachingState.coachData.reframedSentence;
+                const modelExample = (coachReframed && hasTargetWord(wordData?.word, coachReframed))
+                  ? coachReframed
+                  : (wordData?.example || coachReframed || '');
+                return (
+                  <div style={{
+                    marginTop: 'var(--sp-2)',
+                    padding: 'var(--sp-3)',
+                    background: 'rgba(52, 199, 89, 0.08)',
+                    borderRadius: 'var(--radius-sm)',
+                    borderLeft: '3px solid var(--color-success)',
+                  }}>
+                    <p className="t-label" style={{ color: 'var(--color-success)', marginBottom: 4 }}>
+                      ✨ Coach's Example
+                    </p>
+                    <p style={{ margin: '0 0 var(--sp-2)', fontSize: 'var(--type-sm)', color: 'var(--text-primary)', fontStyle: 'italic', lineHeight: 1.45 }}>
+                      "{modelExample}"
+                    </p>
+                    <div style={{ display: 'flex', gap: 'var(--sp-2)' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ flex: 1, padding: 'var(--sp-2)', fontSize: 'var(--type-xs)' }}
+                        onClick={() => {
+                          setInput(modelExample);
+                        }}
+                      >
+                        Copy & Adapt
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ flex: 1, padding: 'var(--sp-2)', fontSize: 'var(--type-xs)' }}
+                        onClick={handleAdvanceWithModel}
+                      >
+                        Advance to Next
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
             )}
           </div>
         )}

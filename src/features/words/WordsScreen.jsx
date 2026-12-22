@@ -9,6 +9,7 @@ import Button from '../../ui/Button';
 import { Empty } from '../../ui/Feedback';
 import { useLayout } from '../../motion/useLayout';
 import { useTabActivation } from '../../motion/useTabActivation';
+import { getOpenSheetCount } from '../../ui/sheetState';
 import { isWordDue, nextReviewLabel } from './wordStatus';
 import { safeStr } from './wordFormat';
 
@@ -17,7 +18,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
   const { allWords, dueWords, savedWords, masteredWords } = useWords();
   const { craft } = useData();
   const craftedSet = useMemo(() => new Set((craft?.craftedWords || []).map(w => String(w).toLowerCase())), [craft]);
-  const { push } = useNav();
+  const { push, hasPushed } = useNav();
   const { isLaptop } = useLayout();
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -89,9 +90,10 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
 
   // Keyboard navigation on laptop: Up and Down arrow keys move through list
   useEffect(() => {
-    if (!isLaptop) return;
+    if (!isLaptop || !isActive || hasPushed) return;
 
     const handleKeyDown = (e) => {
+      if (getOpenSheetCount() > 0) return;
       const activeEl = document.activeElement;
       const isInput = activeEl && /^(INPUT|TEXTAREA|SELECT)$/i.test(activeEl.tagName);
       if (isInput) return;
@@ -113,7 +115,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isLaptop, currentTabList, activeSelectedWord]);
+  }, [isLaptop, isActive, hasPushed, currentTabList, activeSelectedWord]);
 
   const handleWordClick = (word) => {
     if (isLaptop) {

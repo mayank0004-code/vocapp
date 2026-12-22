@@ -1,14 +1,17 @@
 import { describe, it, expect } from 'vitest';
-import { calcCraftLevel } from '../services/db';
+import { calcCraftLevel, getNextSRSInterval } from '../services/db';
 import { buildLocalQuestion, maskTargetWord } from '../features/session/reviewQuestion';
+import {
+  isRehabilitableMistake,
+  vaultRehabFromMistake,
+  matchesModelAnswer,
+  isUnchangedChallenge,
+  hasExerciseTargetWord,
+} from '../features/practice/craft';
 
 /* ── SRS Interval Calculation Helper ─────────────────────── */
 function getNextInterval(currentInterval, isCorrect) {
-  if (!isCorrect) return 1;
-  if (currentInterval === 1) return 3;
-  if (currentInterval === 3) return 7;
-  if (currentInterval === 7) return 14;
-  return currentInterval * 2;
+  return getNextSRSInterval(currentInterval, isCorrect);
 }
 
 /* ── Strength Bars from Interval Helper ──────────────────── */
@@ -60,13 +63,18 @@ function validateWritingDraft(draft, targetWord, isQuestion = false) {
 }
 
 describe('Phase 0 Safety Harness: Core Business Logic', () => {
-  describe('SRS Intervals (1 -> 3 -> 7 -> 14 -> x2, reset on miss)', () => {
+  describe('SRS Intervals (Option B Milestones: 1 -> 3 -> 7 -> 14 -> 25 -> 40 -> 60 -> 90, reset on miss)', () => {
     it('progresses intervals correctly when answered correctly', () => {
       expect(getNextInterval(1, true)).toBe(3);
       expect(getNextInterval(3, true)).toBe(7);
       expect(getNextInterval(7, true)).toBe(14);
-      expect(getNextInterval(14, true)).toBe(28);
-      expect(getNextInterval(28, true)).toBe(56);
+      expect(getNextInterval(14, true)).toBe(25);
+      expect(getNextInterval(25, true)).toBe(40);
+      expect(getNextInterval(28, true)).toBe(40); // legacy 28 smoothly upgrades to 40
+      expect(getNextInterval(29, true)).toBe(40); // legacy 29 smoothly upgrades to 40
+      expect(getNextInterval(40, true)).toBe(60);
+      expect(getNextInterval(60, true)).toBe(90);
+      expect(getNextInterval(90, true)).toBe(90); // capped at 90 days
     });
 
     it('resets interval to 1 on any incorrect answer', () => {
@@ -74,7 +82,10 @@ describe('Phase 0 Safety Harness: Core Business Logic', () => {
       expect(getNextInterval(3, false)).toBe(1);
       expect(getNextInterval(7, false)).toBe(1);
       expect(getNextInterval(14, false)).toBe(1);
-      expect(getNextInterval(56, false)).toBe(1);
+      expect(getNextInterval(25, false)).toBe(1);
+      expect(getNextInterval(40, false)).toBe(1);
+      expect(getNextInterval(58, false)).toBe(1);
+      expect(getNextInterval(90, false)).toBe(1);
     });
 
     it('maps intervals to memory strength bars (1 to 4)', () => {
@@ -251,6 +262,56 @@ describe('Phase 0 Safety Harness: Core Business Logic', () => {
       const masked = maskTargetWord(sampleWord.example, sampleWord.word);
       expect(masked).not.toContain('ephemeral');
       expect(masked).toContain('[the word]');
+    });
+  });
+
+  describe('Studio Vault Rehab & Sentence Matching', () => {
+    it('filters rehabilitable vault mistakes accurately', () => {
+      expect(isRehabilitableMistake(null)).toBe(false);
+      expect(isRehabilitableMistake({ originalSentence: 'Bad.', isRedeemed: true })).toBe(false);
+      expect(isRehabilitableMistake({ originalSentence: 'Bad.', fixed: true })).toBe(false);
+      expect(isRehabilitableMistake({ isRedeemed: false })).toBe(false);
+      expect(isRehabilitableMistake({ originalSentence: 'They goes home.', isRedeemed: false })).toBe(true);
+    });
+
+    it('builds vault rehab exercises preserving reframedSentence as samplePolished', () => {
+      const ex = vaultRehabFromMistake({
+        id: 'mk-1',
+        word: 'ephemeral',
+        pillar: 'grammar',
+        originalSentence: 'The moment were ephemeral.',
+        reframedSentence: 'The moment was ephemeral.',
+        ruleOfThumb: 'Singular subject takes "was".',
+      }, 2);
+      expect(ex.vaultMistakeId).toBe('mk-1');
+      expect(ex.challenge).toBe('The moment were ephemeral.');
+      expect(ex.samplePolished).toBe('The moment was ephemeral.');
+    });
+
+    it('matches model answers across punctuation, smart quotes, case, and US/UK spellings', () => {
+      const ex = {
+        tier: 3,
+        challenge: 'Their manoeuvre were risky.',
+        samplePolished: 'Their “manoeuvre” was risky.',
+      };
+      expect(matchesModelAnswer('their maneuver was risky', ex)).toBe(true);
+      expect(matchesModelAnswer('Their manoeuvre was risky.', ex)).toBe(true);
+      expect(isUnchangedChallenge('Their manoeuvre were risky', ex)).toBe(true);
+      expect(isUnchangedChallenge('Their manoeuvre was risky.', ex)).toBe(false);
+    });
+
+    it('validates target word presence including inflections, US/UK variants, and legacy Tier 3 bypass', () => {
+      expect(hasExerciseTargetWord('manoeuvre', 'That maneuver saved time.', { tier: 3, challenge: 'That manoeuvre costed time.' })).toBe(true);
+      expect(hasExerciseTargetWord('resilient', 'She showed great resilience.', { tier: 4 })).toBe(true);
+      expect(hasExerciseTargetWord('ephemeral', 'They were tired yesterday.', {
+        tier: 3,
+        challenge: 'They was tired yesterday.',
+        samplePolished: 'They were tired yesterday.',
+      })).toBe(true);
+      expect(hasExerciseTargetWord('ephemeral', 'They were tired yesterday.', {
+        tier: 4,
+        prompt: 'Write using ephemeral.',
+      })).toBe(false);
     });
   });
 });

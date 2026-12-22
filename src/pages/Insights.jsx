@@ -975,15 +975,19 @@ export default function Insights({ currentUser }) {
     return (craftStats.grammar?.solved || 0) + (craftStats.flow?.solved || 0) + (craftStats.context?.solved || 0) + (craftStats.punctuation?.solved || 0);
   }, [craftStats]);
 
-  // Find recent example from vault for the top focus area
+  // Find recent example from vault for the top focus area (prefer unredeemed slips)
   const relevantMistake = useMemo(() => {
     if (!topTag || !vault?.length) return null;
-    return vault.find(m =>
-      m.errorTags?.some(t =>
-        t.toLowerCase().includes(topTag.toLowerCase()) ||
-        topTag.toLowerCase().includes(t.toLowerCase())
-      )
+    const tagLower = topTag.toLowerCase();
+    const matchesTag = (m) => (
+      m.pillar?.toLowerCase() === tagLower ||
+      m.errorTags?.some(t => {
+        const tl = t.toLowerCase();
+        return tl.includes(tagLower) || tagLower.includes(tl);
+      })
     );
+    const unredeemed = vault.filter(m => !m.isRedeemed && !m.fixed);
+    return unredeemed.find(matchesTag) || vault.find(matchesTag) || null;
   }, [topTag, vault]);
 
   if (loading) {

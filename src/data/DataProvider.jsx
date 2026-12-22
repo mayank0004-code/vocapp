@@ -10,10 +10,15 @@ import {
   listenToStyleProfile,
   getUserSettings,
   saveUserSettings,
-  calcCraftLevel
+  calcCraftLevel,
+  healOvershotIntervals
 } from '../services/db';
 
 const DataContext = createContext(null);
+
+function getLocalDayKey(d = new Date()) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
 
 export function DataProvider({ currentUser, children }) {
   const [words, setWords] = useState([]);
@@ -33,6 +38,35 @@ export function DataProvider({ currentUser, children }) {
   });
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
+  const [dayKey, setDayKey] = useState(() => getLocalDayKey());
+  const hasHealedIntervalsRef = useRef(false);
+
+  // Keep dayKey current across midnight or when returning from background
+  useEffect(() => {
+    let timer = null;
+    const syncDay = () => {
+      const next = getLocalDayKey();
+      setDayKey(prev => (prev === next ? prev : next));
+    };
+    const scheduleNextMidnight = () => {
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+      const delay = Math.max(1000, nextMidnight - now.getTime() + 1000);
+      timer = setTimeout(() => {
+        syncDay();
+        scheduleNextMidnight();
+      }, delay);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncDay();
+    };
+    scheduleNextMidnight();
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   // Open listeners ONCE when currentUser is available
   useEffect(() => {
@@ -61,6 +95,12 @@ export function DataProvider({ currentUser, children }) {
     const unsubWords = listenToAllWords(uid, (data) => {
       setWords(data || []);
       markLoaded('words');
+      if (!hasHealedIntervalsRef.current && Array.isArray(data) && data.length > 0) {
+        hasHealedIntervalsRef.current = true;
+        healOvershotIntervals(uid, data).catch(err => {
+          console.warn('[DataProvider] Interval heal deferred:', err);
+        });
+      }
     });
 
     const unsubPending = listenToPendingWords(uid, (data) => {
@@ -159,8 +199,7 @@ export function DataProvider({ currentUser, children }) {
     // every review due today, 3 sentences for a saved word (if there is one),
     // and the daily tune-up drills. Nothing here is a fixed number.
     const DRILL_GOAL = 2;
-    const nowDate = new Date();
-    const todayStr = nowDate.getFullYear() + '-' + String(nowDate.getMonth() + 1).padStart(2, '0') + '-' + String(nowDate.getDate()).padStart(2, '0');
+    const todayStr = dayKey;
     const isToday = stats.today?.date === todayStr;
     const reviewsDone = isToday ? (stats.today.reviewsDone || 0) : 0;
     const drillsDone = isToday ? (stats.today.drillsDone || 0) : 0;
@@ -199,7 +238,7 @@ export function DataProvider({ currentUser, children }) {
       craftLevelInfo,
       todayPlan
     };
-  }, [words, pendingWords, stats, craft, vault]);
+  }, [words, pendingWords, stats, craft, vault, dayKey]);
 
   const updateSettingsHandler = async (newSettings) => {
     if (!currentUser?.uid) return;

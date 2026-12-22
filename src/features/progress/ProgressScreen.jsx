@@ -38,7 +38,7 @@ const HABIT_TAGS = {
 export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
   const { activationKey } = useTabActivation(isActive);
   const { allWords = [], masteredWords = [] } = useWords();
-  const { stats, craft, totalCraftXp = 0, totalCraftSolved = 0, craftLevelInfo } = useStats();
+  const { stats, todayPlan, craft, totalCraftXp = 0, totalCraftSolved = 0, craftLevelInfo } = useStats();
   const { allMistakes = [], openMistakes = [], fixedMistakes = [], mistakeCounts } = useVault();
   const { styleProfile } = useData();
   const { anthology = [] } = useAnthology();
@@ -162,7 +162,11 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
   };
 
   // Current month, Monday first, from stats.activeDates ('YYYY-MM-DD')
-  const calendarCells = useMemo(() => buildMonthCells(stats?.activeDates), [stats?.activeDates]);
+  const todayDateKey = todayPlan?.date;
+  const calendarCells = useMemo(() => {
+    void todayDateKey;
+    return buildMonthCells(stats?.activeDates);
+  }, [stats?.activeDates, todayDateKey]);
 
   // Sub-components for flexible multi-column rendering
   const StreakCard = (

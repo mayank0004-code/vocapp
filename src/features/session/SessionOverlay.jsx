@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { m, AnimatePresence } from 'framer-motion';
+import { m, AnimatePresence, PresenceContext, useIsPresent } from 'framer-motion';
 import { useWords, useData } from '../../data/DataProvider';
 import {
   getDueWords,
@@ -31,8 +31,8 @@ export function SessionOverlay({
   onClose = () => {},
   onGoToWords = () => {}
 }) {
-  const { currentUser } = useData();
-  const { allWords } = useWords();
+  const { currentUser, settings } = useData();
+  const { allWords = [], dueWords = [], loaded } = useWords() || {};
   const { isLaptop, isTablet } = useLayout();
 
   const [stepIdx, setStepIdx] = useState(0);
@@ -43,8 +43,16 @@ export function SessionOverlay({
   const [queue, setQueue] = useState([]);
   const [queueLoading, setQueueLoading] = useState(true);
   const [question, setQuestion] = useState(null);
+  const [writeDone, setWriteDone] = useState(0);
+  const [writeFinished, setWriteFinished] = useState(false);
   const bankIdRef = useRef(null);
-  const userLevelRef = useRef(1);
+  const [userLevel, setUserLevel] = useState(settings?.englishLevel || null);
+  const userLevelRef = useRef(settings?.englishLevel || 1);
+
+  const dueWordsRef = useRef(dueWords);
+  dueWordsRef.current = dueWords;
+  const loadedRef = useRef(loaded);
+  loadedRef.current = loaded;
 
   const targetWord = targetWordData?.word || '';
 
@@ -61,15 +69,23 @@ export function SessionOverlay({
     let cancelled = false;
 
     getUserEnglishLevel(uid).then(res => {
-      if (res?.level) userLevelRef.current = res.level;
+      if (res?.level) {
+        userLevelRef.current = res.level;
+        setUserLevel(res.level);
+      }
     }).catch(() => {});
 
     if (mode === 'reviews' || mode === 'full') {
-      setQueueLoading(true);
-      getDueWords(uid)
-        .then(due => { if (!cancelled) setQueue(shuffleArray(due)); })
-        .catch(err => console.error(err))
-        .finally(() => { if (!cancelled) setQueueLoading(false); });
+      if (loadedRef.current && Array.isArray(dueWordsRef.current)) {
+        setQueue(shuffleArray(dueWordsRef.current));
+        setQueueLoading(false);
+      } else {
+        setQueueLoading(true);
+        getDueWords(uid)
+          .then(due => { if (!cancelled) setQueue(shuffleArray(due)); })
+          .catch(err => console.error(err))
+          .finally(() => { if (!cancelled) setQueueLoading(false); });
+      }
     } else if (mode === 'weak') {
       const wanted = new Set(weakWords.map(w => String(w?.word || w).toLowerCase()));
       setQueue(shuffleArray(allWords.filter(w => wanted.has((w.word || '').toLowerCase()))));
@@ -83,12 +99,12 @@ export function SessionOverlay({
 
   const steps = useMemo(() => {
     const list = queue.map(w => ({ kind: 'recall', wordData: w }));
-    if ((mode === 'practice-word' || mode === 'full') && targetWord) {
+    if ((mode === 'practice-word' || mode === 'full') && targetWord && !writeFinished) {
       list.push({ kind: 'write', wordData: targetWordData });
     }
     list.push({ kind: 'done' });
     return list;
-  }, [queue, mode, targetWord, targetWordData]);
+  }, [queue, mode, targetWord, targetWordData, writeFinished]);
 
   const currentStep = steps[stepIdx] || { kind: 'done' };
   const currentRecallWord = currentStep.kind === 'recall' ? currentStep.wordData : null;
@@ -146,12 +162,13 @@ export function SessionOverlay({
   }, [steps]);
 
   const completedWeight = useMemo(() => {
-    return steps.slice(0, stepIdx).reduce((acc, s) => {
+    const base = steps.slice(0, stepIdx).reduce((acc, s) => {
       if (s.kind === 'recall') return acc + 1;
       if (s.kind === 'write') return acc + 3;
       return acc;
     }, 0);
-  }, [steps, stepIdx]);
+    return base + (currentStep.kind === 'write' ? writeDone : 0);
+  }, [steps, stepIdx, currentStep.kind, writeDone]);
 
   // Grading persists in the background, exactly like the classic Review page.
   const handleRecallGrade = (isCorrect) => {
@@ -197,6 +214,7 @@ export function SessionOverlay({
       }
     }
     setResults(prev => [...prev, { kind: 'write', word: targetWord, ok: true }]);
+    setWriteDone(0);
     setStepIdx(prev => prev + 1);
   };
 
@@ -205,6 +223,8 @@ export function SessionOverlay({
     const pool = allWords.length > 0 ? allWords : queue;
     const weak = pool.filter(w => missedIds.has(w.id) || missedIds.has(w.word));
     if (weak.length === 0) return;
+    setWriteFinished(true);
+    setWriteDone(0);
     setQueue(shuffleArray(weak));
     setResults([]);
     setStepIdx(0);
@@ -256,7 +276,7 @@ export function SessionOverlay({
           </svg>
         </button>
 
-        {/* Segmented Progress Track */}
+        {/* Segmented Progress Track (falls back to continuous bar for large queues) */}
         <div
           style={{
             flex: 1,
@@ -268,21 +288,42 @@ export function SessionOverlay({
           aria-valuemax={totalWeight}
           aria-valuenow={completedWeight}
         >
-          {Array.from({ length: totalWeight }).map((_, idx) => (
+          {totalWeight > 24 ? (
             <div
-              key={idx}
               style={{
                 flex: 1,
                 borderRadius: '2px',
-                background: idx < completedWeight
-                  ? 'var(--acc2)'
-                  : idx === completedWeight
-                  ? 'var(--acc)'
-                  : 'rgba(255, 255, 255, 0.12)',
-                transition: 'background 0.3s'
+                background: 'rgba(255, 255, 255, 0.12)',
+                overflow: 'hidden'
               }}
-            />
-          ))}
+            >
+              <div
+                style={{
+                  height: '100%',
+                  width: `${Math.min(100, (completedWeight / Math.max(1, totalWeight)) * 100)}%`,
+                  borderRadius: '2px',
+                  background: 'var(--acc2)',
+                  transition: 'width 0.3s ease'
+                }}
+              />
+            </div>
+          ) : (
+            Array.from({ length: totalWeight }).map((_, idx) => (
+              <div
+                key={idx}
+                style={{
+                  flex: 1,
+                  borderRadius: '2px',
+                  background: idx < completedWeight
+                    ? 'var(--acc2)'
+                    : idx === completedWeight
+                    ? 'var(--acc)'
+                    : 'rgba(255, 255, 255, 0.12)',
+                  transition: 'background 0.3s'
+                }}
+              />
+            ))
+          )}
         </div>
 
         {/* Counter */}
@@ -364,7 +405,9 @@ export function SessionOverlay({
             >
               <Write
                 wordData={currentStep.wordData}
+                userLevel={userLevel}
                 onComplete={handleWriteComplete}
+                onProgress={setWriteDone}
                 onOpenDetails={() => setActiveWordDetail(allWords.find(item => item.word === targetWord.toLowerCase()) || targetWordData)}
               />
             </div>
@@ -424,13 +467,34 @@ export function SessionOverlay({
     </div>
   );
 
-  let overlay = null;
-  if (!isOpen) {
-    overlay = null;
-  } else if (isLaptop) {
-    overlay = (
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <SessionDialogFrame
+          key="session"
+          isLaptop={isLaptop}
+          isTablet={isTablet}
+        >
+          {renderSessionContent()}
+        </SessionDialogFrame>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/**
+ * Outer animated dialog shell for SessionOverlay.
+ * Reads `useIsPresent()` (without registering) to drop pointer-events on the
+ * first frame of exit, and resets `PresenceContext` for inner step content so
+ * Recall's dynamic `drag` never leaks orphaned IDs into the outer AnimatePresence.
+ */
+function SessionDialogFrame({ isLaptop, isTablet, children }) {
+  const isPresent = useIsPresent();
+  const pointerEvents = isPresent ? 'auto' : 'none';
+
+  if (isLaptop) {
+    return (
       <m.div
-        key="session"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
@@ -439,6 +503,7 @@ export function SessionOverlay({
           position: 'fixed',
           inset: 0,
           zIndex: 80,
+          pointerEvents,
           background: 'rgba(0, 0, 0, 0.72)',
           backdropFilter: 'blur(16px)',
           WebkitBackdropFilter: 'blur(16px)',
@@ -469,7 +534,9 @@ export function SessionOverlay({
             flexDirection: 'column'
           }}
         >
-          {renderSessionContent()}
+          <PresenceContext.Provider value={null}>
+            {children}
+          </PresenceContext.Provider>
         </m.div>
 
         {/* Laptop Keyboard Shortcuts Card Beside */}
@@ -509,10 +576,10 @@ export function SessionOverlay({
         </aside>
       </m.div>
     );
-  } else {
-    overlay = (
+  }
+
+  return (
     <m.div
-      key="session"
       initial={{ opacity: 0, y: 24 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 24, transition: { duration: 0.22, ease: EASE } }}
@@ -521,6 +588,7 @@ export function SessionOverlay({
         position: 'fixed',
         inset: 0,
         zIndex: 80,
+        pointerEvents,
         background: 'var(--stage)',
         display: 'flex',
         flexDirection: 'column',
@@ -540,13 +608,12 @@ export function SessionOverlay({
           margin: '0 auto'
         }}
       >
-        {renderSessionContent()}
+        <PresenceContext.Provider value={null}>
+          {children}
+        </PresenceContext.Provider>
       </div>
     </m.div>
-    );
-  }
-
-  return <AnimatePresence>{overlay}</AnimatePresence>;
+  );
 }
 
 export default SessionOverlay;

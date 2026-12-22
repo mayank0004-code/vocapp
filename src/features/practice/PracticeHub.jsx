@@ -13,10 +13,10 @@ import { calcCraftLevel } from '../../services/db';
 import { PILLAR_KEYS, PILLARS, getRecommendedPillar, getTierUnlockStatus, hasPillarTaggedSlips, pillarOfMistake } from './craft';
 
 const SKILLS = [
-  { key: 'grammar', name: 'Grammar', desc: 'Keep actions and timing in sync.' },
-  { key: 'flow', name: 'Flow', desc: 'Let thoughts glide clause to clause.' },
-  { key: 'context', name: 'Context', desc: 'Put words where they feel at home.' },
-  { key: 'punctuation', name: 'Punctuation', desc: 'Commas as breath marks.' }
+  { key: 'grammar', name: 'Grammar', desc: 'Tense harmony, agreement & structure.' },
+  { key: 'flow', name: 'Flow', desc: 'Sentence formation & smooth clauses.' },
+  { key: 'context', name: 'Context', desc: 'Register, tone & natural collocations.' },
+  { key: 'punctuation', name: 'Punctuation', desc: 'Commas, semicolons & breath pauses.' }
 ];
 
 /** Studio.jsx ring progress: share of the current level bracket, min 6% so the bar stays visible. */
@@ -26,15 +26,15 @@ function skillProgress(pillarStats) {
   const span = lvl.nextThreshold - lvl.currentBase;
   const progress = Math.max(0, xp - lvl.currentBase);
   const pct = lvl.level >= 5 || lvl.isCapped ? 1 : Math.min(1, Math.max(0.06, span > 0 ? progress / span : 1));
-  return { level: lvl.level, isCapped: lvl.isCapped, pct: Math.round(pct * 100) };
+  return { level: lvl.level, xp, isCapped: lvl.isCapped, pct: Math.round(pct * 100) };
 }
 
 const TIER_NAMES = ['Spot & fix', 'Polish', 'Vault rehab', 'Craft'];
 const TIER_SUBS = [
-  'Ear training · pick the natural version',
-  'Tap the clunky word, swap in a better one',
+  'Ear training · pick or build the native version',
+  'Spot the clunky phrase, swap in a cleaner one',
   'Rewrite one of your own past slips',
-  'Write an original sentence with one of your words'
+  'Craft an original sentence with a deck word'
 ];
 
 export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
@@ -49,29 +49,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
   const handleTopBarScroll = useTopBarScroll();
   const [wigglingTier, setWigglingTier] = useState(null);
   const [barsFilled, setBarsFilled] = useState(false);
-  const gridRef = React.useRef(null);
-  const [hlPos, setHlPos] = useState({ x: 0, y: 0, width: 0, height: 0, ready: false });
-
-  React.useLayoutEffect(() => {
-    const updateHl = () => {
-      if (!gridRef.current) return;
-      const buttons = gridRef.current.querySelectorAll('.skc');
-      const target = buttons[selectedSkill];
-      if (target) {
-        setHlPos({
-          x: target.offsetLeft,
-          y: target.offsetTop,
-          width: target.offsetWidth,
-          height: target.offsetHeight,
-          ready: true
-        });
-      }
-    };
-    updateHl();
-    const ro = new ResizeObserver(updateHl);
-    if (gridRef.current) ro.observe(gridRef.current);
-    return () => ro.disconnect();
-  }, [selectedSkill, activationKey]);
+  const tabRefs = React.useRef([]);
 
   // Fill the skill bars from empty on tab activation only; picking a skill
   // must not drop all four bars back to zero.
@@ -82,6 +60,19 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
     }, 50);
     return () => clearTimeout(timer);
   }, [activationKey]);
+
+  const handleSkillKeyDown = (e, idx) => {
+    let next = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % SKILLS.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + SKILLS.length) % SKILLS.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = SKILLS.length - 1;
+    if (next !== null) {
+      e.preventDefault();
+      handleSelectSkill(next);
+      tabRefs.current[next]?.focus?.();
+    }
+  };
 
   // Header: total craft XP across the four pillars (Studio's "Craft XP")
   const xp = totalCraftXp;
@@ -191,7 +182,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
         <span>Practice</span>
       </div>
 
-      <div style={{ maxWidth: 'var(--content-max)', margin: '0 auto', padding: '0 var(--gutter, 16px)' }}>
+      <div style={{ maxWidth: 'var(--content-max)', margin: '0 auto', padding: `0 var(--gutter, 16px) ${isLaptop ? '48px' : '116px'}` }}>
         {/* Large Title Header */}
         <header
           style={{
@@ -205,13 +196,13 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
             <small
               style={{
                 fontSize: '13px',
-                color: 'var(--mute)',
+                color: 'var(--fg3)',
                 fontWeight: 500,
                 display: 'block',
                 marginBottom: '2px'
               }}
             >
-              Writing practice
+              Writing studio
             </small>
             <h1
               style={{
@@ -229,6 +220,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
           <button
             onClick={() => onSwitchTab(3)}
             className="press"
+            title="Total Studio XP & overall rank"
             style={{
               padding: '6px 12px',
               borderRadius: '999px',
@@ -244,7 +236,7 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
               marginTop: '4px'
             }}
           >
-            {xp} XP · {rank}
+            {xp} Studio XP · {rank}
           </button>
         </header>
 
@@ -259,19 +251,36 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
           </span>
           <h2>Focus on {PILLARS[recommendedPillar].fullTitle}</h2>
           <p>{PILLARS[recommendedPillar].corePrinciple}</p>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleTuneUp}
-            style={{
-              alignSelf: 'flex-start',
-              width: 'auto',
-              padding: '0 20px',
-              marginTop: '4px'
-            }}
-          >
-            Tune up now
-          </Button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginTop: '4px' }}>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={handleTuneUp}
+              style={{
+                alignSelf: 'flex-start',
+                width: 'auto',
+                padding: '0 20px'
+              }}
+            >
+              Tune up now
+            </Button>
+            {openMistakes.length > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleOpenVault}
+                style={{
+                  width: 'auto',
+                  padding: '0 14px',
+                  fontSize: '13.5px',
+                  borderColor: 'rgba(255, 159, 46, 0.3)',
+                  color: 'var(--org2)'
+                }}
+              >
+                {openMistakes.length} {openMistakes.length === 1 ? 'slip' : 'slips'} to rehab
+              </Button>
+            )}
+          </div>
         </section>
 
         {/* Section Heading: Choose a Skill */}
@@ -286,39 +295,20 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
           Choose a skill
         </h2>
 
-        {/* 4-Skill Grid with Glide Highlight */}
-        <div ref={gridRef} className="skgrid" role="tablist" aria-label="Skill">
-          {hlPos.ready && (
-            <m.span
-              className="skhl"
-              animate={{
-                x: hlPos.x,
-                y: hlPos.y,
-                width: hlPos.width,
-                height: hlPos.height
-              }}
-              transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                pointerEvents: 'none',
-                zIndex: 2,
-                borderRadius: '18px',
-                border: '2px solid var(--acc)',
-                boxShadow: '0 0 0 4px rgba(124, 136, 255, 0.12), 0 8px 30px rgba(124, 136, 255, 0.18)'
-              }}
-            />
-          )}
+        {/* 4-Skill Grid with Layout-Locked Highlight */}
+        <div className="skgrid" role="tablist" aria-label="Skill">
           {SKILLS.map((s, i) => {
             const isSelected = selectedSkill === i;
             const prog = skillProgressList[i];
             return (
               <button
                 key={s.name}
+                ref={(el) => { tabRefs.current[i] = el; }}
                 role="tab"
                 aria-selected={isSelected}
+                tabIndex={isSelected ? 0 : -1}
                 onClick={() => handleSelectSkill(i)}
+                onKeyDown={(e) => handleSkillKeyDown(e, i)}
                 className="skc card-cascade"
                 style={{
                   position: 'relative',
@@ -326,9 +316,25 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
                   '--i': i
                 }}
               >
-                <div className="r1">
+                {isSelected && (
+                  <m.span
+                    layoutId="practice-skill-hl"
+                    className="skhl"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    style={{
+                      position: 'absolute',
+                      inset: -1,
+                      pointerEvents: 'none',
+                      zIndex: 2,
+                      borderRadius: '18px',
+                      border: '2px solid var(--acc)',
+                      boxShadow: '0 0 0 4px rgba(124, 136, 255, 0.12), 0 8px 30px rgba(124, 136, 255, 0.18)'
+                    }}
+                  />
+                )}
+                <div className="r1" style={{ gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
                   <b>{s.name}</b>
-                  <span className="lv">Lvl {prog.level}{prog.isCapped ? ' · capped' : ''}</span>
+                  <span className="lv" style={{ whiteSpace: 'nowrap' }}>Lvl {prog.level} · {prog.xp} XP{prog.isCapped ? ' · cap' : ''}</span>
                 </div>
                 <span className="ds">{s.desc}</span>
                 <span className="bar">
@@ -366,9 +372,9 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
               <li
                 key={name}
                 className={`${isUnlocked ? '' : 'lk'} ${isWiggling ? 'shake' : ''} card-cascade`}
-                onClick={!isUnlocked ? () => handleLockedClick(idx) : undefined}
+                onClick={isUnlocked ? () => handleStartDrill(idx + 1) : () => handleLockedClick(idx)}
                 style={{
-                  cursor: isUnlocked ? 'default' : 'pointer',
+                  cursor: 'pointer',
                   userSelect: 'none',
                   '--i': idx
                 }}
@@ -408,7 +414,8 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
                     strokeWidth="2"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    style={{ opacity: 0.5, flex: 'none' }}
+                    style={{ opacity: 0.65, flex: 'none' }}
+                    aria-hidden="true"
                   >
                     <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                     <path d="M7 11V7a5 5 0 0 1 10 0v4" />
@@ -449,8 +456,8 @@ export function PracticeHub({ isActive = true, onSwitchTab = () => {} }) {
         </div>
 
         {/* Footnote */}
-        <p className="foot">
-          Right answers earn XP, wrong ones cost a little. Difficulty follows your sentence level in Settings.
+        <p className="foot" style={{ color: 'var(--fg3)' }}>
+          Drills use words from your deck. Right answers earn XP; slips cost 5 XP and enter your Mistake Vault.
         </p>
       </div>
     </div>

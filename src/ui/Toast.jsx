@@ -98,28 +98,47 @@ function ToastItem({ toast, onDismiss }) {
         fontWeight: 500
       }}
     >
-      <span style={{ minWidth: 0 }}>{toast.text}</span>
-      {toast.action && (
+      <span style={{ minWidth: 0, flex: 1 }}>{toast.text}</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+        {toast.action && (
+          <button
+            type="button"
+            onClick={() => {
+              if (toast.onAction) toast.onAction();
+              onDismiss(toast.id);
+            }}
+            className="press"
+            style={{
+              background: 'var(--card3)',
+              color: 'var(--acc2)',
+              padding: '6px 12px',
+              borderRadius: '10px',
+              fontSize: '13.5px',
+              fontWeight: 600,
+              cursor: 'pointer'
+            }}
+          >
+            {toast.action}
+          </button>
+        )}
         <button
-          onClick={() => {
-            if (toast.onAction) toast.onAction();
-            onDismiss(toast.id);
-          }}
-          className="press"
+          type="button"
+          onClick={() => onDismiss(toast.id)}
+          aria-label="Dismiss notification"
           style={{
-            background: 'var(--card3)',
-            color: 'var(--acc2)',
-            padding: '6px 12px',
-            borderRadius: '10px',
-            fontSize: '13.5px',
-            fontWeight: 600,
+            background: 'transparent',
+            border: 'none',
+            color: 'var(--fg3)',
+            fontSize: '16px',
+            lineHeight: 1,
+            padding: '4px 6px',
             cursor: 'pointer',
-            flexShrink: 0
+            borderRadius: '8px'
           }}
         >
-          {toast.action}
+          ×
         </button>
-      )}
+      </div>
     </m.div>
   );
 }

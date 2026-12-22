@@ -62,14 +62,14 @@ function ShellContent({ currentUser, logout }) {
       const isInput = activeEl && /^(INPUT|TEXTAREA|SELECT)$/i.test(activeEl.tagName);
       if (isInput) return;
 
-      if (/^[1-4]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !sessionConfig.isOpen) {
+      if (/^[1-4]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !sessionConfig.isOpen && !anySheetOpen && !hasPushed) {
         setActiveTab(parseInt(e.key, 10) - 1);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sessionConfig.isOpen]);
+  }, [sessionConfig.isOpen, anySheetOpen, hasPushed]);
 
   return (
     <div className="app">
@@ -219,6 +219,8 @@ function ShellContent({ currentUser, logout }) {
       {/* Tab Screens Layer: all 4 mounted simultaneously, inactive ones hidden + inert */}
       <div
         className="screens-stage"
+        inert={hasPushed ? true : undefined}
+        aria-hidden={hasPushed}
         style={{
           position: 'absolute',
           left: isLaptop ? '232px' : 0,

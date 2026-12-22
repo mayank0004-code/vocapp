@@ -4,7 +4,7 @@ import { useVault } from '../../data/DataProvider';
 import SwipeTabs from '../../ui/SwipeTabs';
 import Button from '../../ui/Button';
 import NavBar from '../../ui/NavBar';
-import { PILLARS, pillarOfMistake } from './craft';
+import { PILLAR_KEYS, PILLARS, pillarOfMistake } from './craft';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -31,6 +31,8 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
   const containerRef = useEdgeBack({ onPop: onBack, enabled: true });
   const { allMistakes = [], openMistakes = [], fixedMistakes = [] } = useVault();
   const [activeTab, setActiveTab] = useState(0);
+  const [pillarFilter, setPillarFilter] = useState('all');
+  const [revealedIds, setRevealedIds] = useState(() => new Set());
 
   const tabs = [
     { id: 'all', label: 'All', count: allMistakes.length },
@@ -38,11 +40,24 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
     { id: 'fixed', label: 'Fixed', count: fixedMistakes.length }
   ];
 
-  const currentList = activeTab === 0
+  const tabList = activeTab === 0
     ? allMistakes
     : activeTab === 1
     ? openMistakes
     : fixedMistakes;
+
+  const currentList = pillarFilter === 'all'
+    ? tabList
+    : tabList.filter((m) => pillarOfMistake(m) === pillarFilter);
+
+  const toggleReveal = (id) => {
+    setRevealedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   return (
     <div
@@ -58,7 +73,7 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
       <NavBar backLabel={backLabel} onBack={onBack} title="Mistake Vault" />
 
       {/* Main Content */}
-      <div style={{ padding: '20px 20px 0' }}>
+      <div style={{ padding: '20px 20px 0', maxWidth: '720px', margin: '0 auto' }}>
         <h1
           style={{
             margin: '0 0 4px',
@@ -70,11 +85,11 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
           Mistake Vault
         </h1>
         <p style={{ margin: '0 0 16px', fontSize: '15px', color: 'var(--fg3)', lineHeight: 1.45 }}>
-          Every slip from your Practice drills, with a better version. Fix them to rank up.
+          Every slip from your Practice drills. Try fixing a slip yourself before revealing the answer.
         </p>
 
         {/* Tab Selector */}
-        <div style={{ marginBottom: '18px' }}>
+        <div style={{ marginBottom: '12px' }}>
           <SwipeTabs
             tabs={tabs}
             activeIndex={activeTab}
@@ -83,8 +98,37 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
           />
         </div>
 
+        {/* Pillar Filter Chips */}
+        {allMistakes.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '16px' }}>
+            {['all', ...PILLAR_KEYS].map((key) => {
+              const active = pillarFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setPillarFilter(key)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '999px',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    background: active ? 'var(--accbg)' : 'var(--card2)',
+                    color: active ? 'var(--acc2)' : 'var(--fg3)',
+                    border: active ? '1px solid rgba(124, 136, 255, 0.35)' : '1px solid var(--line)',
+                    cursor: 'pointer',
+                    fontFamily: 'inherit'
+                  }}
+                >
+                  {key === 'all' ? 'All skills' : PILLARS[key].label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Slips List (re-keyed per tab so the switch fades in) */}
-        <div key={activeTab} className="step-enter">
+        <div key={`${activeTab}-${pillarFilter}`} className="step-enter">
         {currentList.length === 0 ? (
           <div
             style={{
@@ -98,12 +142,16 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
               border: '1px solid var(--line)'
             }}
           >
-            {EMPTY_COPY[activeTab]}
+            {pillarFilter !== 'all' && tabList.length > 0
+              ? `No ${PILLARS[pillarFilter].label.toLowerCase()} slips in this view.`
+              : EMPTY_COPY[activeTab]}
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {currentList.map((slip, idx) => {
+              const slipKey = slip.id || `${idx}`;
               const isFixed = slip.fixed || slip.isRedeemed;
+              const isRevealed = isFixed || revealedIds.has(slipKey);
               const originalSentence = slip.originalSentence || slip.orig || slip.sentence || '';
               const betterSentence = slip.reframedSentence || slip.better || slip.correctedSentence || '';
               const pillarKey = pillarOfMistake(slip);
@@ -115,7 +163,7 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
 
               return (
                 <div
-                  key={slip.id || idx}
+                  key={slipKey}
                   style={{
                     background: 'var(--card)',
                     borderRadius: '20px',
@@ -136,7 +184,7 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
                         {slip.word || 'Writing slip'}
                       </span>
                       {tag && (
-                        <span style={{ fontSize: '12.5px', color: 'var(--mute)', fontWeight: 500 }}>
+                        <span style={{ fontSize: '12.5px', color: 'var(--fg3)', fontWeight: 500 }}>
                           · {tag}
                         </span>
                       )}
@@ -163,39 +211,60 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
                     <span style={{ color: 'var(--fg2)' }}>{originalSentence}</span>
                   </div>
 
-                  {/* Better version with green checkmark */}
-                  {betterSentence && (
-                    <div style={{ display: 'flex', gap: '8px', fontSize: '15px', lineHeight: 1.45 }}>
-                      <span style={{ color: 'var(--ok)', fontWeight: 700 }}>✓</span>
-                      <span style={{ color: 'var(--fg)' }}>{betterSentence}</span>
-                    </div>
-                  )}
-
-                  {/* What to fix & Tip */}
-                  {diagnosis && (
-                    <div style={{ fontSize: '13.5px', color: 'var(--fg3)', lineHeight: 1.45 }}>
-                      {diagnosis}
-                    </div>
-                  )}
-                  {tip && (
-                    <div
-                      style={{
-                        padding: '10px 12px',
-                        borderRadius: '10px',
-                        background: 'var(--card2)',
-                        fontSize: '13px',
-                        color: 'var(--fg3)',
-                        lineHeight: 1.4
-                      }}
-                    >
-                      <strong style={{ color: 'var(--fg2)' }}>Tip: </strong>
-                      {tip}
+                  {/* Better version + coaching (hidden until revealed on unfixed slips so Fix it stays active recall) */}
+                  {isRevealed ? (
+                    <>
+                      {betterSentence && (
+                        <div style={{ display: 'flex', gap: '8px', fontSize: '15px', lineHeight: 1.45 }}>
+                          <span style={{ color: 'var(--ok)', fontWeight: 700 }}>✓</span>
+                          <span style={{ color: 'var(--fg)' }}>{betterSentence}</span>
+                        </div>
+                      )}
+                      {diagnosis && (
+                        <div style={{ fontSize: '13.5px', color: 'var(--fg3)', lineHeight: 1.45 }}>
+                          {diagnosis}
+                        </div>
+                      )}
+                      {tip && (
+                        <div
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '10px',
+                            background: 'var(--card2)',
+                            fontSize: '13px',
+                            color: 'var(--fg3)',
+                            lineHeight: 1.4
+                          }}
+                        >
+                          <strong style={{ color: 'var(--fg2)' }}>Tip: </strong>
+                          {tip}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleReveal(slipKey)}
+                        style={{
+                          background: 'transparent',
+                          border: '1px solid var(--line)',
+                          borderRadius: '999px',
+                          padding: '4px 10px',
+                          color: 'var(--acc2)',
+                          fontSize: '12.5px',
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Reveal better version
+                      </button>
                     </div>
                   )}
 
                   {/* Action / Fixed Footer */}
                   <div style={{ marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
-                    <span style={{ fontSize: '12.5px', color: 'var(--mute)' }}>
+                    <span style={{ fontSize: '12.5px', color: 'var(--fg3)' }}>
                       {loggedWhen ? `Logged ${loggedWhen}` : ''}
                     </span>
                     {isFixed ? (

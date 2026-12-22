@@ -35,14 +35,16 @@ export function TodayScreen({
   const [isBellOpen, setIsBellOpen] = useState(false);
   const handleTopBarScroll = useTopBarScroll();
 
-  // Formatted date (e.g. "Monday, 12 October")
+  // Formatted date (e.g. "Monday, 12 October"), refreshed when day rolls over
+  const todayDateKey = todayPlan?.date;
   const dateString = useMemo(() => {
+    void todayDateKey;
     return new Date().toLocaleDateString('en-GB', {
       weekday: 'long',
       day: 'numeric',
       month: 'long'
     });
-  }, []);
+  }, [todayDateKey]);
 
   // Expiring word for bell indicator (any saved word expiring within 2 days)
   const expiringWords = useMemo(() => {

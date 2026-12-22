@@ -41,5 +41,8 @@ export default defineConfig({
   ],
   build: {
     chunkSizeWarningLimit: 1500,
+  },
+  test: {
+    exclude: ['node_modules/**', 'dist/**', 'functions/**'],
   }
 })

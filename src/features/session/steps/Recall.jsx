@@ -4,6 +4,7 @@ import { springs } from '../../../motion/springs';
 import Button from '../../../ui/Button';
 import { triggerHaptic } from '../../../motion/haptics';
 import { maskTargetWord } from '../reviewQuestion';
+import { getNextSRSInterval } from '../../../services/db';
 
 export function Recall({
   wordData,
@@ -33,9 +34,9 @@ export function Recall({
   const isReverse = q?.direction === 'reverse';
   const mask = (text, fallback) => maskTargetWord(text, headword, fallback);
   const pos = wordData?.partOfSpeech || wordData?.pos || '';
-  // Mirrors updateWordSRS in services/db.js exactly
+  // Uses central SRS milestone calculator from services/db.js
   const currentInterval = wordData?.interval;
-  const nextInterval = currentInterval === 1 ? 3 : currentInterval === 3 ? 7 : currentInterval === 7 ? 14 : (currentInterval || 0) * 2;
+  const nextInterval = getNextSRSInterval(currentInterval, true);
   const nextInLabel = Number.isFinite(nextInterval) && nextInterval > 0 ? `in ${nextInterval} days` : 'moves up';
 
   useEffect(() => () => {

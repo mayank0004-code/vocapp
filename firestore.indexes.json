@@ -1,4 +1,42 @@
 {
-  "indexes": [],
+  "indexes": [
+    {
+      "collectionGroup": "cloze_pool",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "poolKey", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "schemaVersion", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cloze_pool",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "cleanWord", "order": "ASCENDING" },
+        { "fieldPath": "level", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "schemaVersion", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "exercise_pool",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "poolKey", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "schemaVersion", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "cache_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "targetCollection", "order": "ASCENDING" },
+        { "fieldPath": "targetDocId", "order": "ASCENDING" },
+        { "fieldPath": "reporterUid", "order": "ASCENDING" }
+      ]
+    }
+  ],
   "fieldOverrides": []
 }

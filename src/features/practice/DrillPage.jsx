@@ -28,25 +28,42 @@ import {
   pillarOfMistake,
   getTierUnlockStatus,
   playSentenceCadence,
+  isRehabilitableMistake,
+  vaultRehabFromMistake,
+  matchesModelAnswer,
+  isUnchangedChallenge,
+  hasExerciseTargetWord,
+  validateExerciseForPillar,
+  enrichTapToSwap,
+  buildLocalDeckDrill,
 } from './craft';
 
 const TIER_TABS = ['T1: Spot', 'T2: Polish', 'T3: Rehab', 'T4: Craft'];
-const TIER_EYEBROWS = ['Tier 1 · Ear training', 'Tier 2 · Polish & tap-to-swap', 'Tier 3 · Mistake Vault rehab', 'Tier 4 · Original craft'];
+const TIER_EYEBROWS = ['Tier 1 · Ear training', 'Tier 2 · Spot & polish', 'Tier 3 · Mistake Vault rehab', 'Tier 4 · Original craft'];
+const TIER1_PROMPTS = {
+  grammar: 'Which version keeps tense and agreement in sync?',
+  flow: 'Which version flows most naturally?',
+  context: 'Which version places the word in its natural context?',
+  punctuation: 'Which version punctuates the pauses most naturally?',
+};
+const ROUND_SIZE = 5;
+const RECENT_DRILL_WORDS = [];
 
-const norm = s => (s || '').toLowerCase().trim();
-const AI_SOFT_TIMEOUT_MS = 12000;
+const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+const AI_SOFT_TIMEOUT_MS = 4500;
 
-/* ── Visual Breath Meter / Cadence Wave (Studio.jsx BreathMeter) ── */
+/* ── Visual Breath Meter / Cadence Wave ── */
 function BreathMeter({ sentence }) {
   if (!sentence) return null;
   const segments = sentence.split(/([,;.—\n])/g).filter(s => s.trim().length > 0);
   return (
     <div
-      style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '6px 0', overflowX: 'auto' }}
+      style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '4px 0', overflowX: 'auto' }}
       aria-label="Visual sentence cadence"
+      title="Bars show clause length; ~ marks a natural breath pause"
     >
-      <span style={{ fontSize: '11px', color: 'var(--mute)', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: '4px' }}>
-        Cadence
+      <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--fg3)', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: '4px', flex: 'none' }}>
+        Rhythm
       </span>
       {segments.map((seg, i) => {
         const isPause = [',', ';', '.', '—', '-'].includes(seg.trim());
@@ -54,15 +71,16 @@ function BreathMeter({ sentence }) {
           return (
             <span
               key={i}
-              title="Natural pause"
+              title={`Breath pause (${seg.trim()})`}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                width: '14px',
-                height: '14px',
+                width: '16px',
+                height: '16px',
                 borderRadius: '50%',
                 background: 'var(--accbg)',
+                border: '1px solid rgba(124, 136, 255, 0.35)',
                 color: 'var(--acc2)',
                 fontSize: '10px',
                 fontWeight: 700,
@@ -73,16 +91,50 @@ function BreathMeter({ sentence }) {
             </span>
           );
         }
-        const width = Math.min(60, Math.max(16, seg.length * 2.2));
+        const width = Math.min(110, Math.max(18, seg.trim().length * 1.9));
         return (
           <span
             key={i}
-            style={{ height: '4px', width: `${width}px`, background: 'var(--card3)', borderRadius: '2px', display: 'inline-block', flex: 'none' }}
+            style={{ height: '5px', width: `${width}px`, background: 'var(--card4)', borderRadius: '3px', display: 'inline-block', flex: 'none' }}
           />
         );
       })}
     </div>
   );
+}
+
+/** Render text highlighting any clickable decoy spans for T2 spot-and-swap. */
+function renderClickableText(text, spans = [], onDecoyClick, disabled) {
+  if (!text || !Array.isArray(spans) || spans.length === 0) return text;
+  const active = spans.find(sp => sp && new RegExp(`\\b${sp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text));
+  if (!active) return text;
+  const rx = new RegExp(`(\\b${active.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b)`, 'i');
+  const parts = text.split(rx);
+  return parts.map((part, i) => {
+    if (i % 2 === 1) {
+      return (
+        <button
+          key={i}
+          type="button"
+          disabled={disabled}
+          onClick={() => onDecoyClick(part)}
+          style={{
+            background: 'transparent',
+            border: 'none',
+            borderBottom: '1.5px dotted rgba(255,255,255,0.28)',
+            padding: '0 2px',
+            margin: 0,
+            font: 'inherit',
+            color: 'inherit',
+            cursor: disabled ? 'default' : 'pointer',
+          }}
+        >
+          {part}
+        </button>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
 }
 
 /** Render a sentence with `__` blanks replaced by the given element. */
@@ -143,16 +195,22 @@ export function DrillPage({
   const [xpDelta, setXpDelta] = useState(null); // { amount, key }
 
   const [selectedTier, setSelectedTier] = useState([1, 2, 3, 4].includes(Number(initialTier)) ? Number(initialTier) : 1);
-  const recentWordsRef = useRef([]);
   const targetMistakeRef = useRef(mistake || null);
   const hasRecordedSlipForSessionRef = useRef(false);
   const loadSeqRef = useRef(0);
+  const prefetchRef = useRef(null); // { tier, pillar, promise }
+
+  useEffect(() => {
+    targetMistakeRef.current = mistake || null;
+  }, [mistake?.id]);
 
   // Exercise deck state
   const [currentExercise, setCurrentExercise] = useState(null);
   const [deckLoading, setDeckLoading] = useState(true);
   const [selectedOption, setSelectedOption] = useState(null);
   const [swappedToken, setSwappedToken] = useState(null);
+  const [flawSpotted, setFlawSpotted] = useState(false);
+  const [spotDecoyMsg, setSpotDecoyMsg] = useState('');
   const [userSubmission, setUserSubmission] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -160,6 +218,18 @@ export function DrillPage({
   const [savedToAnthology, setSavedToAnthology] = useState(false);
   const [nuanceSelection, setNuanceSelection] = useState(null);
   const [nuanceActiveChip, setNuanceActiveChip] = useState(null);
+  const [hintRevealed, setHintRevealed] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+
+  // Tactile Clause Builder state
+  const [clauseOrder, setClauseOrder] = useState([]); // indices into shuffledClauses
+  // Tactile Tap-to-Punctuate state
+  const [punctMarks, setPunctMarks] = useState([]);
+  const [activePunctSlot, setActivePunctSlot] = useState(0);
+
+  // Playful 5-drill round momentum & combo tracker
+  const [roundStats, setRoundStats] = useState({ count: 0, clean: 0, xpNet: 0, streak: 0 });
+  const [showRoundSummary, setShowRoundSummary] = useState(false);
 
   // Bring the result card (and its Next button) into view once it opens
   const feedbackRef = useRef(null);
@@ -177,6 +247,15 @@ export function DrillPage({
     const t = setTimeout(() => setXpDelta(null), 2500);
     return () => clearTimeout(t);
   }, [xpDelta]);
+
+  // Cancel speech synthesis when leaving drill
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   // English level (re-read when Settings change, like Studio)
   useEffect(() => {
@@ -199,6 +278,18 @@ export function DrillPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentExercise?.word, currentExercise?.synonymWord, currentExercise?.sentence1, currentExercise?.type]);
 
+  // Stable shuffled chunks for Clause Builder
+  const shuffledClauses = useMemo(() => {
+    if (currentExercise?.type !== 'clause-builder' || !Array.isArray(currentExercise.clauses)) return [];
+    const indexed = currentExercise.clauses.map((text, origIdx) => ({ text, origIdx }));
+    const shuffled = shuffleArray(indexed);
+    // Avoid accidentally dealing already-solved order
+    if (shuffled.length > 1 && shuffled.every((c, idx) => c.origIdx === idx)) {
+      [shuffled[0], shuffled[1]] = [shuffled[1], shuffled[0]];
+    }
+    return shuffled;
+  }, [currentExercise]);
+
   const tierUnlockStatus = useMemo(
     () => getTierUnlockStatus(craftStats?.[pillar], vault),
     [craftStats, pillar, vault]
@@ -210,33 +301,33 @@ export function DrillPage({
     if (tier === 1) {
       return {
         type: 'spot-and-fix', pillar, tier: 1, level, word,
-        clunkySentence: `The team was ${word} yesterday, but today they gives up too easily.`,
+        clunkySentence: `The players were ${word} yesterday, but today they gives up too easily.`,
         options: [
-          `The team was ${word} yesterday, but today they gives up too easily.`,
-          `The team was ${word} yesterday, but today they give up too easily.`,
-          `The team is ${word} yesterday, and they giving up too easily.`,
+          `The players were ${word} yesterday, but today they gives up too easily.`,
+          `The players were ${word} yesterday, but today they give up too easily.`,
+          `The players is ${word} yesterday, and they giving up too easily.`,
         ],
         correctIndex: 1,
         explanation: `When speaking about a group ("they"), use "give up" instead of "gives up".`,
       };
     }
     if (tier === 2) {
-      return {
+      return enrichTapToSwap({
         type: 'tap-to-swap', pillar, tier: 2, level, word,
         beforeText: `The team remained ${word}, `,
         afterText: ' they overcame every obstacle with calm determination.',
         currentWeakToken: 'and so',
-        swappableTokens: ['and so', 'yet', 'wherefore'],
+        swappableTokens: ['and so', 'yet', 'while'],
         correctToken: 'yet',
         polishedSentence: `The team remained ${word}, yet they overcame every obstacle with calm determination.`,
         explanation: `Using 'yet' creates a crisp contrast and gives the sentence natural balance.`,
-      };
+      });
     }
     if (tier === 3) {
       return {
         type: 'vault-rehab', pillar, tier: 3, level, word,
         challenge: `The presentation was ${word} but nobody understood nothing.`,
-        hint: `Use "${word}" to highlight the core strength with clean, positive phrasing.`,
+        hint: `Keep the phrasing positive and direct without double negatives.`,
         samplePolished: `The presentation was ${word}, leaving the audience with clear, actionable insights.`,
       };
     }
@@ -248,54 +339,32 @@ export function DrillPage({
     };
   };
 
-  /** Offline exercise for a real vault slip (tier 3) so the user always rewrites their own sentence. */
-  const vaultRehabFromMistake = (vm, level) => {
-    if (!vm?.originalSentence) return null;
-    return {
-      type: 'vault-rehab',
-      pillar,
-      tier: 3,
-      level,
-      word: vm.word || '',
-      challenge: vm.originalSentence,
-      hint: vm.ruleOfThumb || vm.structuralDiagnosis || '',
-      samplePolished: vm.reframedSentence || '',
-      vaultMistakeId: vm.id || null,
-    };
-  };
-
-  // Port of Studio.jsx loadNextExercise
-  const loadNextExercise = async (tier) => {
-    const seq = ++loadSeqRef.current;
-    setDeckLoading(true);
-    setSelectedOption(null);
-    setSwappedToken(null);
-    setUserSubmission('');
-    setFeedback(null);
-    setAttemptCount(1);
-    setSavedToAnthology(false);
-    setNuanceSelection(null);
-    setNuanceActiveChip(null);
-
+  const fetchValidatedExercise = async (tier) => {
     const wordsPool = allWords;
     const vaultPool = vault;
-    hasRecordedSlipForSessionRef.current = false;
 
-    // 1. Targeted vault mistake (from the Vault "Fix it" button)
-    let targetedMistake = null;
-    if (tier === 3 && targetMistakeRef.current) {
-      targetedMistake = targetMistakeRef.current;
-      targetMistakeRef.current = null;
-    }
+    const rehabilitablePool = (vaultPool || []).filter(isRehabilitableMistake);
+    const targetedMistake =
+      tier === 3 && targetMistakeRef.current && !targetMistakeRef.current.isRedeemed && !targetMistakeRef.current.fixed
+        ? targetMistakeRef.current
+        : null;
+    const vaultMistake = tier === 3
+      ? (targetedMistake
+        || rehabilitablePool.find(mk => (normalizePillar(mk.pillar) || pillarOfMistake(mk)) === pillar)
+        || rehabilitablePool[0]
+        || null)
+      : null;
 
-    // 2. Word picker: vault words first (70%), then non-mastered, anti-repetition over last 8
+    // Pick a word from the user's deck (vault mistake's word on T3; balanced 30% vault / 70% deck elsewhere)
     let chosenWordObj = null;
-    if (targetedMistake?.word) {
-      chosenWordObj = { word: targetedMistake.word, definition: '' };
+    if (vaultMistake?.word) {
+      chosenWordObj =
+        wordsPool?.find(w => w.word?.toLowerCase() === vaultMistake.word.toLowerCase()) ||
+        { word: vaultMistake.word, definition: '' };
     } else if (wordsPool && wordsPool.length > 0) {
-      let candidateWords = wordsPool.filter(w => !recentWordsRef.current.includes(w.word));
+      let candidateWords = wordsPool.filter(w => !RECENT_DRILL_WORDS.includes(w.word));
       if (candidateWords.length === 0) {
-        recentWordsRef.current = [];
+        RECENT_DRILL_WORDS.length = 0;
         candidateWords = wordsPool;
       }
       const vaultCandidateWords = candidateWords.filter(w =>
@@ -303,7 +372,7 @@ export function DrillPage({
       );
       const dueCandidateWords = candidateWords.filter(w => w.status !== 'mastered');
 
-      if (vaultCandidateWords.length > 0 && Math.random() < 0.7) {
+      if (vaultCandidateWords.length > 0 && Math.random() < 0.3) {
         chosenWordObj = vaultCandidateWords[Math.floor(Math.random() * vaultCandidateWords.length)];
       } else if (dueCandidateWords.length > 0) {
         chosenWordObj = dueCandidateWords[Math.floor(Math.random() * dueCandidateWords.length)];
@@ -311,19 +380,11 @@ export function DrillPage({
         chosenWordObj = candidateWords[Math.floor(Math.random() * candidateWords.length)];
       }
 
-      recentWordsRef.current.push(chosenWordObj.word);
-      if (recentWordsRef.current.length > 8) recentWordsRef.current.shift();
+      RECENT_DRILL_WORDS.push(chosenWordObj.word);
+      if (RECENT_DRILL_WORDS.length > 10) RECENT_DRILL_WORDS.shift();
     } else {
       chosenWordObj = { word: 'resilient', definition: 'able to recover quickly' };
     }
-
-    // 3. Vault mistake for this pillar
-    const vaultMistake = targetedMistake || vaultPool.find(mk =>
-      mk.errorTags?.some(t => t.toLowerCase().includes(pillar)) && !mk.isRedeemed
-    ) || vaultPool.find(mk => !mk.isRedeemed) || vaultPool[0] || null;
-
-    const seeds = SEED_BANK[pillar]?.[tier];
-    const localSeed = seeds ? seeds[Math.floor(Math.random() * seeds.length)] : null;
 
     let level = levelRef.current;
     if (level == null && uid) {
@@ -336,6 +397,19 @@ export function DrillPage({
     }
     level = level || 1;
 
+    if (tier === 3 && vaultMistake?.originalSentence) {
+      return vaultRehabFromMistake(vaultMistake, level);
+    }
+
+    // Mix in interactive deck-word drills for Punctuation/Flow/Context when word has rich sentences
+    const canBuildInstantDeckDrill = (pillar === 'punctuation' || pillar === 'flow') && tier <= 2 && Math.random() < 0.45;
+    if (canBuildInstantDeckDrill) {
+      const instant = buildLocalDeckDrill(pillar, tier, chosenWordObj, level);
+      if (instant && validateExerciseForPillar(instant, pillar, tier)) {
+        return instant.type === 'tap-to-swap' ? enrichTapToSwap(instant) : instant;
+      }
+    }
+
     let next = null;
     try {
       const mistakePatterns = await getUserMistakePatterns(uid);
@@ -344,8 +418,6 @@ export function DrillPage({
         .filter(w => Boolean(w) && w.toLowerCase() !== chosenWordObj.word.toLowerCase());
       const dictionaryWords = shuffleArray(dictPool).slice(0, 25);
 
-      // Don't leave the user on a spinner for the full callable timeout:
-      // past this point the local exercise bank takes over.
       const aiExercise = await Promise.race([
         generateCraftExercise(
           pillar,
@@ -355,40 +427,106 @@ export function DrillPage({
           vaultMistake,
           mistakePatterns,
           dictionaryWords,
-          level
+          level,
+          {
+            supportedTypes: [
+              'spot-and-fix',
+              'tap-to-swap',
+              'nuance-duel',
+              'clause-builder',
+              'tap-to-punctuate',
+              'vault-rehab',
+              'creative-synthesis'
+            ]
+          }
         ),
         new Promise((resolve) => setTimeout(() => resolve(null), AI_SOFT_TIMEOUT_MS))
       ]);
-      if (aiExercise) {
-        next = { ...aiExercise, vaultMistakeId: vaultMistake?.id || null };
+      if (aiExercise && validateExerciseForPillar(aiExercise, pillar, tier)) {
+        next = { ...aiExercise, vaultMistakeId: tier === 3 ? (vaultMistake?.id || null) : null };
       }
     } catch {
-      // Offline: fall through to the seed bank
+      // Offline or validation rejection: fall through to local deck-word drill / seed bank
     }
 
-    if (seq !== loadSeqRef.current) return; // a newer load superseded this one
-
     if (!next) {
-      const ownSlip = tier === 3 ? vaultRehabFromMistake(vaultMistake, level) : null;
-      if (ownSlip) {
-        next = ownSlip;
-      } else if (localSeed) {
-        // Seed sentences aren't the user's own slip: never label them "past slip"
-        // or redeem an unrelated vault mistake when they're solved.
-        next = { ...localSeed, vaultMistakeId: null };
+      const localDeck = buildLocalDeckDrill(pillar, tier, chosenWordObj, level);
+      if (localDeck) {
+        next = { ...localDeck, vaultMistakeId: null };
       } else {
-        next = fallbackExercise(tier, chosenWordObj.word, level);
+        const seeds = SEED_BANK[pillar]?.[tier];
+        const localSeed = seeds ? seeds[Math.floor(Math.random() * seeds.length)] : null;
+        next = localSeed ? { ...localSeed, vaultMistakeId: null } : { ...fallbackExercise(tier, chosenWordObj.word, level), vaultMistakeId: null };
       }
     }
 
+    return next?.type === 'tap-to-swap' ? enrichTapToSwap(next) : next;
+  };
+
+  const applyLoadedExercise = (next) => {
     setCurrentExercise(next);
+    setClauseOrder([]);
+    if (next?.type === 'tap-to-punctuate') {
+      setPunctMarks(new Array(Math.max(0, (next.segments?.length || 1) - 1)).fill('none'));
+      setActivePunctSlot(0);
+    } else {
+      setPunctMarks([]);
+      setActivePunctSlot(0);
+    }
     setDeckLoading(false);
+  };
+
+  const triggerPrefetch = (tier) => {
+    if (tier === 3 && targetMistakeRef.current) return;
+    prefetchRef.current = {
+      tier,
+      pillar,
+      promise: fetchValidatedExercise(tier).catch(() => null),
+    };
+  };
+
+  const loadNextExercise = async (tier, { skipPrefetch = false } = {}) => {
+    const seq = ++loadSeqRef.current;
+    setSelectedOption(null);
+    setSwappedToken(null);
+    setFlawSpotted(false);
+    setSpotDecoyMsg('');
+    setUserSubmission('');
+    setFeedback(null);
+    setAttemptCount(1);
+    setSavedToAnthology(false);
+    setNuanceSelection(null);
+    setNuanceActiveChip(null);
+    setHintRevealed(false);
+    setShowRoundSummary(false);
+    hasRecordedSlipForSessionRef.current = false;
+
+    const cached = !skipPrefetch && prefetchRef.current && prefetchRef.current.tier === tier && prefetchRef.current.pillar === pillar
+      ? prefetchRef.current
+      : null;
+    prefetchRef.current = null;
+
+    if (cached) {
+      setDeckLoading(true);
+      const prefetched = await cached.promise;
+      if (seq !== loadSeqRef.current) return;
+      if (prefetched) {
+        applyLoadedExercise(prefetched);
+        return;
+      }
+    }
+
+    setDeckLoading(true);
+    const next = await fetchValidatedExercise(tier);
+    if (seq !== loadSeqRef.current) return;
+    applyLoadedExercise(next);
   };
 
   // Load whenever the tier changes, once the user's data is in
   useEffect(() => {
     if (!loaded) return;
-    loadNextExercise(selectedTier);
+    prefetchRef.current = null;
+    loadNextExercise(selectedTier, { skipPrefetch: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTier, loaded]);
 
@@ -417,10 +555,28 @@ export function DrillPage({
     });
   };
 
+  const recordRoundOutcome = (xpDeltaAmount, wasClean) => {
+    setRoundStats(prev => {
+      const nextCount = prev.count + 1;
+      const next = {
+        count: nextCount,
+        clean: prev.clean + (wasClean ? 1 : 0),
+        xpNet: prev.xpNet + xpDeltaAmount,
+        streak: wasClean ? prev.streak + 1 : 0,
+      };
+      if (nextCount > 0 && nextCount % ROUND_SIZE === 0) {
+        setShowRoundSummary(true);
+      }
+      return next;
+    });
+  };
+
   const award = (xp, tier, extra = {}) => {
     triggerHaptic('success');
     setXpDelta({ amount: xp, key: Date.now() });
     applyOptimistic(xp, tier);
+    recordRoundOutcome(xp, true);
+    triggerPrefetch(tier);
     if (!uid) return;
     recordCraftProgress(uid, {
       pillar,
@@ -433,10 +589,16 @@ export function DrillPage({
     recordTodayProgress(uid, 'drill');
   };
 
-  const penalize = () => {
+  const penalize = (isFinal = true) => {
     triggerHaptic('error');
     setXpDelta({ amount: -5, key: Date.now() });
     applyOptimistic(-5);
+    if (isFinal) {
+      recordRoundOutcome(-5, false);
+      triggerPrefetch(selectedTier);
+    } else {
+      setRoundStats(prev => ({ ...prev, xpNet: prev.xpNet - 5, streak: 0 }));
+    }
     if (!uid) return;
     deductCraftXP(uid, { pillar, xpLost: 5 }).catch(err => console.error('Error deducting craft XP:', err));
   };
@@ -548,7 +710,7 @@ export function DrillPage({
       slip({
         pillar: 'context',
         tier: selectedTier,
-        word: currentExercise.word,
+        word: target,
         originalSentence: currentExercise.sentence1 ? currentExercise.sentence1.replace(/_{2,}/g, chosenWord) : '',
         reframedSentence: resolvedSentence || '',
         structuralDiagnosis: `Near-synonym confusion between "${currentExercise.word}" and "${currentExercise.synonymWord}". ${currentExercise.nuanceExplanation || ''}`,
@@ -562,9 +724,9 @@ export function DrillPage({
     if (feedback || !nuanceSelection?.sentence1 || !nuanceSelection?.sentence2) return;
     triggerHaptic('light');
 
-    const s1Target = norm(currentExercise.correctMapping?.sentence1 || currentExercise.word);
-    const s2Target = norm(currentExercise.correctMapping?.sentence2 || currentExercise.synonymWord);
-    const isCorrect = norm(nuanceSelection.sentence1) === s1Target && norm(nuanceSelection.sentence2) === s2Target;
+    const s1Target = currentExercise.correctMapping?.sentence1 || currentExercise.word;
+    const s2Target = currentExercise.correctMapping?.sentence2 || currentExercise.synonymWord;
+    const isCorrect = norm(nuanceSelection.sentence1) === norm(s1Target) && norm(nuanceSelection.sentence2) === norm(s2Target);
     const resolvedSentence = currentExercise.sentence1
       ? `${currentExercise.sentence1.replace(/_{2,}/g, s1Target)} | ${(currentExercise.sentence2 || '').replace(/_{2,}/g, s2Target)}`
       : undefined;
@@ -586,15 +748,113 @@ export function DrillPage({
         polishedVersion: resolvedSentence,
         xpDeducted: 5,
       });
+      const wrongS1 = (currentExercise.sentence1 || '').replace(/_{2,}/g, nuanceSelection.sentence1);
+      const wrongS2 = (currentExercise.sentence2 || '').replace(/_{2,}/g, nuanceSelection.sentence2);
       slip({
         pillar: 'context',
         tier: selectedTier,
-        word: currentExercise.word,
-        originalSentence: `${nuanceSelection.sentence1} vs ${nuanceSelection.sentence2}`,
+        word: s1Target || currentExercise.word,
+        originalSentence: wrongS1 && wrongS2 ? `${wrongS1} | ${wrongS2}` : `${nuanceSelection.sentence1} vs ${nuanceSelection.sentence2}`,
         reframedSentence: resolvedSentence || '',
         structuralDiagnosis: `Mismatched synonym contexts: "${currentExercise.word}" and "${currentExercise.synonymWord}".`,
         ruleOfThumb: currentExercise.hint || currentExercise.nuanceExplanation || '',
       }, 'Nuance Duel');
+    }
+  };
+
+  // Tactile Clause Builder submit
+  const handleCheckClauseBuilder = () => {
+    if (feedback || !currentExercise || clauseOrder.length !== shuffledClauses.length) return;
+    triggerHaptic('light');
+    const built = clauseOrder.map(i => shuffledClauses[i]?.text || '').join(' ').trim();
+    const target = (currentExercise.targetSentence || currentExercise.clauses?.join(' ') || '').trim();
+    const isCorrect = norm(built) === norm(target);
+    const xp = selectedTier === 2 ? 20 : 15;
+
+    if (isCorrect) {
+      setFeedback({
+        isMastered: true,
+        feedback: currentExercise.explanation,
+        salientFeature: currentExercise.featureTag,
+        xpAwarded: xp,
+        polishedVersion: target,
+      });
+      award(xp, selectedTier);
+    } else {
+      penalize(true);
+      setFeedback({
+        isMastered: false,
+        isConcluded: true,
+        feedback: currentExercise.explanation || 'Notice how leading with context lets the main clause land cleanly.',
+        salientFeature: currentExercise.featureTag,
+        polishedVersion: target,
+        xpDeducted: 5,
+      });
+      slip({
+        pillar,
+        tier: selectedTier,
+        word: currentExercise.word,
+        originalSentence: built,
+        reframedSentence: target,
+        structuralDiagnosis: currentExercise.explanation || 'Clause order interrupted natural English flow.',
+        ruleOfThumb: currentExercise.explanation || '',
+      }, 'Clause Builder');
+    }
+  };
+
+  // Tactile Tap-to-Punctuate submit
+  const buildPunctuatedText = (segments = [], marks = []) => {
+    let out = '';
+    for (let i = 0; i < segments.length; i++) {
+      out += segments[i];
+      if (i < segments.length - 1) {
+        const mk = marks[i];
+        out += mk && mk !== 'none' ? `${mk} ` : ' ';
+      }
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  };
+
+  const handleCheckPunctuate = () => {
+    if (feedback || !currentExercise) return;
+    triggerHaptic('light');
+    const expected = currentExercise.correctMarks || [];
+    const isCorrect = expected.every((exp, i) => {
+      const got = punctMarks[i] || 'none';
+      return (exp === '' ? 'none' : exp) === got;
+    });
+    const userText = buildPunctuatedText(currentExercise.segments, punctMarks);
+    const targetText = currentExercise.targetSentence || buildPunctuatedText(currentExercise.segments, expected);
+    const xp = selectedTier === 2 ? 20 : 15;
+
+    if (isCorrect) {
+      setFeedback({
+        isMastered: true,
+        feedback: currentExercise.explanation,
+        salientFeature: currentExercise.featureTag,
+        xpAwarded: xp,
+        polishedVersion: targetText,
+      });
+      award(xp, selectedTier);
+    } else {
+      penalize(true);
+      setFeedback({
+        isMastered: false,
+        isConcluded: true,
+        feedback: currentExercise.explanation || 'Notice where a natural breath pause prevents the clauses from colliding.',
+        salientFeature: currentExercise.featureTag,
+        polishedVersion: targetText,
+        xpDeducted: 5,
+      });
+      slip({
+        pillar: 'punctuation',
+        tier: selectedTier,
+        word: currentExercise.word,
+        originalSentence: userText,
+        reframedSentence: targetText,
+        structuralDiagnosis: currentExercise.explanation || 'Punctuation pause misplaced.',
+        ruleOfThumb: currentExercise.explanation || '',
+      }, 'Punctuation');
     }
   };
 
@@ -610,29 +870,39 @@ export function DrillPage({
       return;
     }
 
-    if (currentExercise?.word) {
-      const cleanWord = currentExercise.word.toLowerCase().replace(/[^a-z]/g, '');
-      const cleanSub = userSubmission.toLowerCase().replace(/[^a-z\s]/g, '');
-      const rootStem = cleanWord.length > 4 ? cleanWord.slice(0, cleanWord.length - 2) : cleanWord;
-      const hasTarget = cleanSub.includes(cleanWord) || cleanSub.includes(rootStem);
-      if (!hasTarget) {
-        triggerHaptic('error');
-        setFeedback({ isMastered: false, nudge: `Remember to weave the target word "${currentExercise.word}" into your sentence.` });
-        return;
-      }
+    if (isUnchangedChallenge(userSubmission, currentExercise)) {
+      triggerHaptic('error');
+      setFeedback({ isMastered: false, nudge: 'Change or repair the original sentence rather than submitting it unchanged.' });
+      return;
+    }
+
+    const isExactModel = matchesModelAnswer(userSubmission, currentExercise);
+    if (!isExactModel && !hasExerciseTargetWord(currentExercise?.word, userSubmission, currentExercise)) {
+      triggerHaptic('error');
+      setFeedback({ isMastered: false, nudge: `Remember to weave the target word "${currentExercise.word}" into your sentence.` });
+      return;
     }
 
     setIsSubmitting(true);
     try {
-      const res = await evaluateCraftSubmission(
-        pillar,
-        selectedTier,
-        currentExercise.word,
-        currentExercise.challenge || currentExercise.prompt,
-        userSubmission,
-        attemptCount,
-        userEnglishLevel
-      );
+      const res = isExactModel
+        ? {
+            isMastered: true,
+            feedback: 'Spot on! You nailed the exact revision.',
+            polishedVersion: userSubmission.trim(),
+            nudge: '',
+            habitKey: '',
+          }
+        : await evaluateCraftSubmission(
+            pillar,
+            selectedTier,
+            currentExercise.word,
+            currentExercise.challenge || currentExercise.prompt,
+            userSubmission,
+            attemptCount,
+            userEnglishLevel,
+            currentExercise.samplePolished || currentExercise.reframedSentence || ''
+          );
 
       if (res.isMastered) {
         const xpEarned = res.xpAwarded || (selectedTier === 3 ? 25 : 35);
@@ -640,13 +910,14 @@ export function DrillPage({
         award(xpEarned, selectedTier, {
           redeemedMistakeId: selectedTier === 3 ? (currentExercise.vaultMistakeId || currentExercise.id || null) : null,
         });
+        if (selectedTier === 3) targetMistakeRef.current = null;
         if (uid) {
           recordStudioHabitSuccess(uid, { pillar, habitKey: res.habitKey || null }).catch(err => console.error(err));
         }
       } else {
         setFeedback(res);
         setAttemptCount(a => a + 1);
-        penalize();
+        penalize(false);
         // Tier 4: record the writing slip once per exercise
         if (selectedTier === 4 && !hasRecordedSlipForSessionRef.current) {
           hasRecordedSlipForSessionRef.current = true;
@@ -697,7 +968,15 @@ export function DrillPage({
       return;
     }
     triggerHaptic('light');
+    targetMistakeRef.current = null;
     setSelectedTier(tierNum);
+  };
+
+  const handleSkip = () => {
+    if (deckLoading) return;
+    triggerHaptic('light');
+    targetMistakeRef.current = null;
+    loadNextExercise(selectedTier);
   };
 
   const handleListen = () => {
@@ -711,18 +990,33 @@ export function DrillPage({
       } else {
         text = s1Resolved;
       }
+    } else if (currentExercise?.type === 'spot-and-fix') {
+      text = selectedOption !== null
+        ? (currentExercise.options?.[currentExercise.correctIndex] || currentExercise.clunkySentence)
+        : (currentExercise.clunkySentence || currentExercise.options?.[0] || '');
+    } else if (currentExercise?.type === 'clause-builder' || currentExercise?.type === 'tap-to-punctuate') {
+      text = currentExercise.targetSentence || '';
     } else {
-      text = currentExercise?.polishedSentence || currentExercise?.clunkySentence || currentExercise?.challenge || currentExercise?.samplePolished || '';
+      text = feedback?.polishedVersion || currentExercise?.polishedSentence || currentExercise?.challenge || currentExercise?.samplePolished || '';
     }
     triggerHaptic('light');
-    playSentenceCadence(text);
+    playSentenceCadence(text, {
+      onStart: () => setIsListening(true),
+      onEnd: () => setIsListening(false),
+    });
   };
 
   const isDuel = currentExercise?.type === 'nuance-duel';
+  const isClauseBuilder = currentExercise?.type === 'clause-builder';
+  const isTapToPunctuate = currentExercise?.type === 'tap-to-punctuate';
   const badgeText = isDuel
     ? `Nuance Duel · ${currentExercise.word} vs ${currentExercise.synonymWord}`
-    : selectedTier === 1 ? 'Drill · Spot & Fix'
-    : selectedTier === 2 ? 'Drill · Polish & Cadence'
+    : isClauseBuilder
+    ? `Sentence Builder${currentExercise.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise.word ? ` · “${currentExercise.word}”` : ''}`
+    : isTapToPunctuate
+    ? `Punctuate${currentExercise.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise.word ? ` · “${currentExercise.word}”` : ''}`
+    : selectedTier === 1 ? `Spot & Fix${currentExercise?.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise?.word ? ` · “${currentExercise.word}”` : ''}`
+    : selectedTier === 2 ? `Polish${currentExercise?.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise?.word ? ` · “${currentExercise.word}”` : ''}`
     : selectedTier === 3 ? (currentExercise?.word ? `Rehabilitate · “${currentExercise.word}”` : 'Rehabilitate')
     : (currentExercise?.word ? `Craft With · “${currentExercise.word}”` : 'Craft');
 
@@ -782,6 +1076,8 @@ export function DrillPage({
     );
   };
 
+  const roundProgressPos = (roundStats.count % ROUND_SIZE) || (showRoundSummary ? ROUND_SIZE : 0);
+
   return (
     <div
       ref={containerRef}
@@ -795,7 +1091,7 @@ export function DrillPage({
     >
       <NavBar backLabel={backLabel} onBack={onBack} title={`${pillarMeta.label} drills`} />
 
-      <div style={{ padding: '16px 20px 0' }}>
+      <div style={{ padding: '16px 20px 0', maxWidth: '720px', margin: '0 auto' }}>
         {/* Tier Selector Segments (v1 unlock rules) */}
         <div
           style={{
@@ -826,10 +1122,10 @@ export function DrillPage({
                   fontWeight: 600,
                   textAlign: 'center',
                   background: isSelected ? 'var(--card)' : 'transparent',
-                  color: isSelected ? 'var(--fg)' : 'var(--mute)',
+                  color: isSelected ? 'var(--fg)' : isLocked ? 'var(--fg3)' : 'var(--mute)',
                   border: isSelected ? '1px solid var(--line)' : 'none',
                   cursor: isLocked ? 'not-allowed' : 'pointer',
-                  opacity: isLocked ? 0.55 : 1,
+                  opacity: isLocked ? 0.65 : 1,
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -839,7 +1135,7 @@ export function DrillPage({
               >
                 {label}
                 {isLocked && (
-                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ flex: 'none' }}>
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" style={{ flex: 'none' }} aria-hidden="true">
                     <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                     <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                   </svg>
@@ -849,25 +1145,70 @@ export function DrillPage({
           })}
         </div>
 
-        {/* Pillar rank & next requirement (real craft stats) */}
+        {/* Pillar rank, round momentum & next requirement */}
         <div
           style={{
             display: 'flex',
             justifyContent: 'space-between',
+            alignItems: 'center',
             gap: '10px',
             fontSize: '12.5px',
             padding: '0 4px',
-            marginBottom: '18px',
-            color: pillarLevel.isCapped ? 'var(--org2)' : 'var(--mute)'
+            marginBottom: '10px',
+            color: pillarLevel.isCapped ? 'var(--org2)' : 'var(--fg3)'
           }}
         >
           <span style={{ fontWeight: 600, color: pillarLevel.isCapped ? 'var(--org2)' : 'var(--fg2)', flex: 'none' }}>
-            {pillarLevel.rank} · Lvl {pillarLevel.level}
+            {pillarMeta.label}: {pillarLevel.rank} · Lvl {pillarLevel.level}
           </span>
           <span style={{ textAlign: 'right' }}>{pillarLevel.nextRequirement}</span>
         </div>
 
-        {/* Eyebrow + XP delta + Listen */}
+        {/* Playful 5-Drill Round Bar + Combo Flame */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            padding: '0 4px',
+            marginBottom: '16px'
+          }}
+        >
+          <div style={{ flex: 1, display: 'flex', gap: '4px' }} aria-label={`Round progress ${roundProgressPos} of ${ROUND_SIZE}`}>
+            {Array.from({ length: ROUND_SIZE }).map((_, idx) => (
+              <span
+                key={idx}
+                style={{
+                  flex: 1,
+                  height: '4px',
+                  borderRadius: '999px',
+                  background: idx < roundProgressPos ? 'var(--acc)' : 'var(--card3)',
+                  transition: 'background 0.25s ease'
+                }}
+              />
+            ))}
+          </div>
+          <span style={{ fontSize: '11.5px', fontWeight: 600, color: 'var(--fg3)', flex: 'none' }}>
+            {roundProgressPos}/{ROUND_SIZE}
+          </span>
+          {roundStats.streak >= 2 && (
+            <span
+              style={{
+                fontSize: '11.5px',
+                fontWeight: 700,
+                padding: '2px 8px',
+                borderRadius: '999px',
+                background: 'var(--orgbg)',
+                color: 'var(--org2)',
+                flex: 'none'
+              }}
+            >
+              🔥 {roundStats.streak} streak
+            </span>
+          )}
+        </div>
+
+        {/* Eyebrow + XP delta + Listen + Skip */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
             <span style={selectedTier === 3 ? { ...eyebrowStyle, color: 'var(--org2)' } : eyebrowStyle}>
@@ -897,36 +1238,55 @@ export function DrillPage({
           </div>
 
           {currentExercise && !deckLoading && (
-            <button
-              type="button"
-              onClick={handleListen}
-              aria-label="Listen to sentence cadence"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                background: 'var(--card2)',
-                border: '1px solid var(--line)',
-                borderRadius: '999px',
-                padding: '4px 10px',
-                color: 'var(--fg3)',
-                fontSize: '12.5px',
-                cursor: 'pointer',
-                flex: 'none'
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-              </svg>
-              Listen
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 'none' }}>
+              <button
+                type="button"
+                onClick={handleListen}
+                aria-label="Listen to sentence cadence"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  background: isListening ? 'var(--accbg)' : 'var(--card2)',
+                  border: isListening ? '1px solid var(--acc)' : '1px solid var(--line)',
+                  borderRadius: '999px',
+                  padding: '4px 10px',
+                  color: isListening ? 'var(--acc2)' : 'var(--fg2)',
+                  fontSize: '12.5px',
+                  cursor: 'pointer',
+                  flex: 'none'
+                }}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                </svg>
+                {isListening ? 'Playing…' : 'Listen'}
+              </button>
+              {!feedback?.isMastered && !feedback?.isConcluded && (
+                <button
+                  type="button"
+                  onClick={handleSkip}
+                  aria-label="Skip this drill"
+                  style={{
+                    background: 'transparent',
+                    border: '1px solid var(--line)',
+                    borderRadius: '999px',
+                    padding: '4px 10px',
+                    color: 'var(--fg3)',
+                    fontSize: '12.5px',
+                    cursor: 'pointer',
+                    flex: 'none'
+                  }}
+                >
+                  Skip
+                </button>
+              )}
+            </div>
           )}
         </div>
 
-        {/* A plain keyed element with a CSS fade-in. This used to be an
-            AnimatePresence mode="wait" swap, which could fail to finish the
-            old panel's exit and leave the next exercise never showing. */}
+        {/* A plain keyed element with a CSS fade-in. */}
           <div
             key={deckLoading ? 'loading' : `${pillar}-${selectedTier}-${currentExercise?.word || 'card'}-${loadSeqRef.current}`}
             className="step-enter"
@@ -940,7 +1300,7 @@ export function DrillPage({
                   alignItems: 'center',
                   gap: '12px',
                   padding: '48px 0',
-                  color: 'var(--mute)',
+                  color: 'var(--fg3)',
                   fontSize: '14px'
                 }}
               >
@@ -975,11 +1335,232 @@ export function DrillPage({
                   {badgeText}
                 </span>
 
-                {/* ===== TIER 1: SPOT & FIX ===== */}
-                {selectedTier === 1 && !isDuel && (
+                {/* ===== CLAUSE BUILDER (Sentence Formation & Flow) ===== */}
+                {isClauseBuilder && (
                   <>
-                    <h2 style={promptStyle}>Which version flows most naturally?</h2>
-                    <BreathMeter sentence={currentExercise.clunkySentence} />
+                    <h2 style={promptStyle}>{currentExercise.instruction || 'Tap the phrases in order to form a native sentence'}</h2>
+                    {/* Assembled Sentence Tray */}
+                    <div
+                      style={{
+                        minHeight: '88px',
+                        background: 'var(--card)',
+                        borderRadius: '20px',
+                        border: '1px solid var(--line)',
+                        padding: '16px 18px',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignContent: 'flex-start',
+                        gap: '8px'
+                      }}
+                    >
+                      {clauseOrder.length === 0 ? (
+                        <span style={{ color: 'var(--fg3)', fontSize: '15px', fontStyle: 'italic' }}>
+                          Tap phrases below in natural English order…
+                        </span>
+                      ) : (
+                        clauseOrder.map((poolIdx, pos) => (
+                          <button
+                            key={poolIdx}
+                            type="button"
+                            disabled={!!feedback}
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setClauseOrder(prev => prev.filter((_, idx) => idx !== pos));
+                            }}
+                            style={{
+                              padding: '7px 12px',
+                              borderRadius: '10px',
+                              background: 'var(--accbg)',
+                              border: '1px solid rgba(124, 136, 255, 0.35)',
+                              color: 'var(--fg)',
+                              fontSize: '15px',
+                              fontWeight: 500,
+                              cursor: feedback ? 'default' : 'pointer',
+                              fontFamily: 'inherit',
+                              textAlign: 'left'
+                            }}
+                          >
+                            {shuffledClauses[poolIdx]?.text}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                    {clauseOrder.length > 0 && (
+                      <BreathMeter sentence={clauseOrder.map(i => shuffledClauses[i]?.text || '').join(' ')} />
+                    )}
+                    {/* Phrase Tile Pool */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                      {shuffledClauses.map((chunk, idx) => {
+                        const used = clauseOrder.includes(idx);
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={used || !!feedback}
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setClauseOrder(prev => [...prev, idx]);
+                            }}
+                            style={{
+                              padding: '9px 14px',
+                              borderRadius: '12px',
+                              background: used ? 'var(--well)' : 'var(--card2)',
+                              border: '1px solid var(--line)',
+                              color: used ? 'var(--mute)' : 'var(--fg)',
+                              opacity: used ? 0.35 : 1,
+                              fontSize: '14.5px',
+                              fontWeight: 500,
+                              cursor: used || feedback ? 'default' : 'pointer',
+                              fontFamily: 'inherit',
+                              textAlign: 'left'
+                            }}
+                          >
+                            {chunk.text}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!feedback && (
+                      <div style={{ display: 'flex', gap: '10px' }}>
+                        {clauseOrder.length > 0 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setClauseOrder([])}
+                            style={{ width: 'auto', flex: 'none', padding: '0 16px' }}
+                          >
+                            Clear
+                          </Button>
+                        )}
+                        <Button
+                          variant={clauseOrder.length === shuffledClauses.length ? 'primary' : 'off'}
+                          disabled={clauseOrder.length !== shuffledClauses.length}
+                          onClick={handleCheckClauseBuilder}
+                        >
+                          {clauseOrder.length === shuffledClauses.length
+                            ? 'Check sentence'
+                            : `Place ${shuffledClauses.length - clauseOrder.length} more ${shuffledClauses.length - clauseOrder.length === 1 ? 'phrase' : 'phrases'}`}
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* ===== TAP TO PUNCTUATE (Interactive Punctuation) ===== */}
+                {isTapToPunctuate && (
+                  <>
+                    <h2 style={promptStyle}>{currentExercise.instruction || 'Tap each pause slot to place the right punctuation'}</h2>
+                    <div
+                      style={{
+                        background: 'var(--card)',
+                        borderRadius: '20px',
+                        border: '1px solid var(--line)',
+                        padding: '22px 20px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '14px'
+                      }}
+                    >
+                      <div className="serif" style={{ fontSize: '20px', lineHeight: 1.7, color: 'var(--fg2)' }}>
+                        {currentExercise.segments?.map((seg, idx) => {
+                          const hasSlot = idx < currentExercise.segments.length - 1;
+                          const mark = punctMarks[idx] || 'none';
+                          const isActiveSlot = activePunctSlot === idx;
+                          const expected = currentExercise.correctMarks?.[idx] || 'none';
+                          const slotOk = feedback && mark === expected;
+                          const slotBad = feedback && mark !== expected;
+                          return (
+                            <React.Fragment key={idx}>
+                              <span>{seg}</span>
+                              {hasSlot && (
+                                <button
+                                  type="button"
+                                  disabled={!!feedback}
+                                  onClick={() => {
+                                    triggerHaptic('light');
+                                    setActivePunctSlot(idx);
+                                  }}
+                                  aria-label={`Punctuation slot ${idx + 1}, currently ${mark}`}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    minWidth: '30px',
+                                    height: '28px',
+                                    padding: '0 8px',
+                                    margin: '0 5px',
+                                    borderRadius: '8px',
+                                    fontFamily: 'var(--sans)',
+                                    fontSize: '14px',
+                                    fontWeight: 700,
+                                    verticalAlign: 'middle',
+                                    cursor: feedback ? 'default' : 'pointer',
+                                    background: slotOk ? 'var(--okbg)' : slotBad ? 'var(--badbg)' : isActiveSlot ? 'var(--accbg)' : 'var(--card2)',
+                                    border: slotOk ? '1.5px solid var(--ok)' : slotBad ? '1.5px solid var(--bad)' : isActiveSlot ? '1.5px solid var(--acc2)' : '1.5px dashed var(--line)',
+                                    color: slotOk ? 'var(--ok)' : slotBad ? 'var(--bad)' : isActiveSlot ? 'var(--acc2)' : 'var(--fg3)'
+                                  }}
+                                >
+                                  {mark === 'none' ? '·' : mark}
+                                </button>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                      <BreathMeter sentence={buildPunctuatedText(currentExercise.segments, punctMarks)} />
+                    </div>
+
+                    {!feedback && (
+                      <>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '12px', color: 'var(--fg3)', fontWeight: 600 }}>
+                            Slot {activePunctSlot + 1}:
+                          </span>
+                          {(currentExercise.allowedMarks || ['none', ',', ';', '—']).map((mk) => {
+                            const selected = (punctMarks[activePunctSlot] || 'none') === mk;
+                            return (
+                              <button
+                                key={mk}
+                                type="button"
+                                onClick={() => {
+                                  triggerHaptic('light');
+                                  setPunctMarks(prev => prev.map((v, i) => (i === activePunctSlot ? mk : v)));
+                                  if (activePunctSlot + 1 < (currentExercise.segments?.length || 1) - 1) {
+                                    setActivePunctSlot(activePunctSlot + 1);
+                                  }
+                                }}
+                                style={{
+                                  padding: '8px 16px',
+                                  borderRadius: '999px',
+                                  fontSize: '15px',
+                                  fontWeight: 600,
+                                  background: selected ? 'var(--accbg)' : 'var(--card2)',
+                                  border: selected ? '1.5px solid var(--acc)' : '1px solid var(--line)',
+                                  color: selected ? 'var(--acc2)' : 'var(--fg)',
+                                  cursor: 'pointer',
+                                  fontFamily: 'inherit'
+                                }}
+                              >
+                                {mk === 'none' ? 'No mark' : mk}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <Button variant="primary" onClick={handleCheckPunctuate}>
+                          Check punctuation
+                        </Button>
+                      </>
+                    )}
+                  </>
+                )}
+
+                {/* ===== TIER 1: SPOT & FIX ===== */}
+                {currentExercise.type === 'spot-and-fix' && (
+                  <>
+                    <h2 style={promptStyle}>{TIER1_PROMPTS[pillar] || TIER1_PROMPTS.flow}</h2>
+                    {selectedOption !== null && (
+                      <BreathMeter sentence={currentExercise.options?.[currentExercise.correctIndex]} />
+                    )}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       {currentExercise.options?.map((opt, idx) => {
                         const answered = selectedOption !== null;
@@ -1020,10 +1601,12 @@ export function DrillPage({
                   </>
                 )}
 
-                {/* ===== TIER 2: POLISH (tap-to-swap) ===== */}
-                {selectedTier === 2 && !isDuel && (
+                {/* ===== TIER 2: POLISH (spot & tap-to-swap) ===== */}
+                {currentExercise.type === 'tap-to-swap' && (
                   <>
-                    <h2 style={promptStyle}>Tap a token to polish the cadence</h2>
+                    <h2 style={promptStyle}>
+                      {flawSpotted ? 'Pick the cleaner replacement below' : 'Tap the clunky phrase or swap it below'}
+                    </h2>
                     <div
                       style={{
                         background: 'var(--card)',
@@ -1036,29 +1619,58 @@ export function DrillPage({
                       }}
                     >
                       <div className="serif" style={{ fontSize: '20px', lineHeight: 1.6, color: 'var(--fg2)' }}>
-                        {currentExercise.beforeText}
+                        {renderClickableText(
+                          currentExercise.beforeText,
+                          currentExercise.distractorSpans,
+                          (phrase) => {
+                            triggerHaptic('light');
+                            setSpotDecoyMsg(`“${phrase}” already fits cleanly here—check the highlighted connector.`);
+                          },
+                          !!feedback
+                        )}
                         {(() => {
                           const ok = swappedToken && swappedToken.toLowerCase() === (currentExercise.correctToken || '').toLowerCase();
                           return (
-                            <span
+                            <button
+                              type="button"
+                              disabled={!!feedback}
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setFlawSpotted(true);
+                                setSpotDecoyMsg('');
+                              }}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 padding: '1px 10px',
                                 borderRadius: '8px',
-                                background: swappedToken ? (ok ? 'var(--okbg)' : 'var(--badbg)') : 'var(--accbg)',
-                                border: swappedToken ? `1.5px solid ${ok ? 'var(--ok)' : 'var(--bad)'}` : '1.5px dashed var(--acc2)',
+                                background: swappedToken ? (ok ? 'var(--okbg)' : 'var(--badbg)') : flawSpotted ? 'rgba(124, 136, 255, 0.22)' : 'var(--accbg)',
+                                border: swappedToken ? `1.5px solid ${ok ? 'var(--ok)' : 'var(--bad)'}` : flawSpotted ? '1.5px solid var(--acc)' : '1.5px dashed var(--acc2)',
                                 color: swappedToken ? (ok ? 'var(--ok)' : 'var(--bad)') : 'var(--acc2)',
                                 fontWeight: 600,
+                                fontFamily: 'inherit',
+                                fontSize: 'inherit',
+                                cursor: feedback ? 'default' : 'pointer',
                                 margin: '0 4px'
                               }}
                             >
                               {swappedToken || currentExercise.currentWeakToken || '______'}
-                            </span>
+                            </button>
                           );
                         })()}
-                        {currentExercise.afterText}
+                        {renderClickableText(
+                          currentExercise.afterText,
+                          currentExercise.distractorSpans,
+                          (phrase) => {
+                            triggerHaptic('light');
+                            setSpotDecoyMsg(`“${phrase}” already fits cleanly here—check the highlighted connector.`);
+                          },
+                          !!feedback
+                        )}
                       </div>
+                      {spotDecoyMsg && !feedback && (
+                        <div style={{ fontSize: '12.5px', color: 'var(--org2)' }}>{spotDecoyMsg}</div>
+                      )}
                       <BreathMeter
                         sentence={swappedToken
                           ? `${currentExercise.beforeText || ''}${swappedToken}${currentExercise.afterText || ''}`
@@ -1160,8 +1772,28 @@ export function DrillPage({
                         );
                       })}
                     </div>
-                    {currentExercise.hint && (
-                      <div style={{ fontSize: '13px', color: 'var(--mute)' }}>Hint: {currentExercise.hint}</div>
+                    {currentExercise.hint && !feedback && (
+                      <div>
+                        {!hintRevealed ? (
+                          <button
+                            type="button"
+                            onClick={() => setHintRevealed(true)}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              padding: 0,
+                              color: 'var(--acc2)',
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Show nuance clue
+                          </button>
+                        ) : (
+                          <div style={{ fontSize: '13px', color: 'var(--fg3)' }}>Clue: {currentExercise.hint}</div>
+                        )}
+                      </div>
                     )}
                   </>
                 )}
@@ -1181,7 +1813,7 @@ export function DrillPage({
                         borderRadius: '14px'
                       }}
                     >
-                      <span style={{ fontSize: '11.5px', color: 'var(--mute)', fontWeight: 600, letterSpacing: '0.04em' }}>TAP TO ASSIGN</span>
+                      <span style={{ fontSize: '11.5px', color: 'var(--fg3)', fontWeight: 600, letterSpacing: '0.04em' }}>TAP TO ASSIGN</span>
                       {duelChips.map((w, idx) => {
                         const isAssigned = nuanceSelection?.sentence1 === w || nuanceSelection?.sentence2 === w;
                         const isActive = nuanceActiveChip === w;
@@ -1233,7 +1865,7 @@ export function DrillPage({
                           fontSize: '15px'
                         }}
                       >
-                        <div style={{ fontSize: '11.5px', color: 'var(--mute)', fontWeight: 700, marginBottom: '4px', letterSpacing: '0.04em' }}>
+                        <div style={{ fontSize: '11.5px', color: 'var(--fg3)', fontWeight: 700, marginBottom: '4px', letterSpacing: '0.04em' }}>
                           SENTENCE {i + 1}
                         </div>
                         {withBlank(currentExercise[key] || '', slotButton(key))}
@@ -1252,7 +1884,7 @@ export function DrillPage({
                 )}
 
                 {/* ===== TIER 3: VAULT REHAB ===== */}
-                {selectedTier === 3 && !isDuel && (
+                {selectedTier === 3 && !isDuel && currentExercise.type === 'vault-rehab' && (
                   <>
                     <h2 style={promptStyle}>
                       {currentExercise.vaultMistakeId ? 'Rewrite your past writing slip' : 'Rehabilitate this clunky thought'}
@@ -1265,7 +1897,7 @@ export function DrillPage({
                         padding: '16px 18px',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: '8px'
+                        gap: '10px'
                       }}
                     >
                       <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--bad)' }}>
@@ -1275,8 +1907,32 @@ export function DrillPage({
                         “{currentExercise.challenge}”
                       </p>
                       {currentExercise.hint && (
-                        <div style={{ fontSize: '13px', color: 'var(--mute)', marginTop: '4px' }}>
-                          Hint: {currentExercise.hint}
+                        <div>
+                          {!hintRevealed ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                triggerHaptic('light');
+                                setHintRevealed(true);
+                              }}
+                              style={{
+                                background: 'transparent',
+                                border: '1px solid var(--line)',
+                                borderRadius: '999px',
+                                padding: '4px 10px',
+                                color: 'var(--acc2)',
+                                fontSize: '12.5px',
+                                fontWeight: 600,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Show hint
+                            </button>
+                          ) : (
+                            <div style={{ fontSize: '13px', color: 'var(--fg3)', lineHeight: 1.45 }}>
+                              <strong style={{ color: 'var(--fg2)' }}>Hint: </strong>{currentExercise.hint}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1284,7 +1940,7 @@ export function DrillPage({
                 )}
 
                 {/* ===== TIER 4: CRAFT ===== */}
-                {selectedTier === 4 && !isDuel && (
+                {selectedTier === 4 && !isDuel && currentExercise.type === 'creative-synthesis' && (
                   <>
                     <h2 style={promptStyle}>{currentExercise.prompt}</h2>
                     {currentExercise.guideline && (
@@ -1320,6 +1976,7 @@ export function DrillPage({
                         type="submit"
                         variant={isSubmitting || !userSubmission.trim() ? 'off' : 'primary'}
                         disabled={isSubmitting || !userSubmission.trim()}
+                        style={!userSubmission.trim() ? { color: 'var(--fg3)', opacity: 0.75 } : undefined}
                       >
                         {isSubmitting
                           ? (selectedTier === 3 ? 'Evaluating…' : 'Crafting…')
@@ -1352,11 +2009,27 @@ export function DrillPage({
                             gap: '10px'
                           }}
                         >
-                          <span style={{ color: feedback.isMastered ? 'var(--ok)' : 'var(--org2)', fontWeight: 600, fontSize: '14px' }}>
-                            {feedback.isMastered
-                              ? `✓ Mastered · +${feedback.xpAwarded || 20} XP`
-                              : `Needs polish · −${feedback.xpDeducted || 5} XP`}
-                          </span>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ color: feedback.isMastered ? 'var(--ok)' : 'var(--org2)', fontWeight: 600, fontSize: '14px' }}>
+                              {feedback.isMastered
+                                ? `✓ Mastered · +${feedback.xpAwarded || 20} XP`
+                                : `Needs polish · −${feedback.xpDeducted || 5} XP`}
+                            </span>
+                            {(feedback.salientFeature || currentExercise?.featureTag) && (
+                              <span
+                                style={{
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  background: 'rgba(255,255,255,0.08)',
+                                  color: 'var(--fg2)'
+                                }}
+                              >
+                                {feedback.salientFeature || currentExercise.featureTag}
+                              </span>
+                            )}
+                          </div>
                           {feedback.feedback && (
                             <div style={{ fontSize: '14px', color: 'var(--fg2)', lineHeight: 1.5 }}>{feedback.feedback}</div>
                           )}
@@ -1365,9 +2038,41 @@ export function DrillPage({
                               {feedback.isMastered ? '' : 'Natural cadence: '}“{feedback.polishedVersion}”
                             </div>
                           )}
+                          {feedback.polishedVersion && <BreathMeter sentence={feedback.polishedVersion} />}
+                          {feedback.ruleOfThumb && (
+                            <div style={{ fontSize: '12.5px', color: 'var(--fg3)', lineHeight: 1.4 }}>
+                              <strong style={{ color: 'var(--fg2)' }}>Native ear rule: </strong>{feedback.ruleOfThumb}
+                            </div>
+                          )}
+                          {showRoundSummary && (
+                            <div
+                              style={{
+                                padding: '10px 12px',
+                                borderRadius: '12px',
+                                background: 'rgba(124, 136, 255, 0.12)',
+                                border: '1px solid rgba(124, 136, 255, 0.25)',
+                                fontSize: '13px',
+                                color: 'var(--acc3)',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center'
+                              }}
+                            >
+                              <span>Round of {ROUND_SIZE} complete · {roundStats.clean}/{roundStats.count} clean</span>
+                              <strong>{roundStats.xpNet >= 0 ? `+${roundStats.xpNet}` : roundStats.xpNet} XP</strong>
+                            </div>
+                          )}
                           <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
-                            <Button variant="light" size="sm" onClick={() => loadNextExercise(selectedTier)} style={{ flex: 1 }}>
-                              Next exercise
+                            <Button
+                              variant="light"
+                              size="sm"
+                              onClick={() => {
+                                targetMistakeRef.current = null;
+                                loadNextExercise(selectedTier);
+                              }}
+                              style={{ flex: 1 }}
+                            >
+                              {showRoundSummary ? 'Next round' : 'Next exercise'}
                             </Button>
                             {feedback.isMastered && (
                               <Button
@@ -1391,13 +2096,26 @@ export function DrillPage({
                             border: '1px solid rgba(255, 159, 46, 0.25)',
                             color: 'var(--fg2)',
                             fontSize: '14px',
-                            lineHeight: 1.45
+                            lineHeight: 1.45,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '8px'
                           }}
                         >
-                          <strong style={{ color: 'var(--org2)', display: 'block', marginBottom: '4px' }}>
-                            Spotlight nudge (attempt {attemptCount})
+                          <strong style={{ color: 'var(--org2)', display: 'block' }}>
+                            Spotlight nudge (attempt {Math.max(1, attemptCount - 1)})
                           </strong>
-                          {feedback.nudge || feedback.feedback}
+                          <div>{feedback.nudge || feedback.feedback}</div>
+                          {attemptCount >= 2 && (currentExercise?.samplePolished || currentExercise?.reframedSentence || feedback.polishedVersion) && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setUserSubmission(currentExercise?.samplePolished || currentExercise?.reframedSentence || feedback.polishedVersion)}
+                              style={{ alignSelf: 'flex-start', width: 'auto', color: 'var(--acc2)', padding: '4px 10px' }}
+                            >
+                              Use coach’s version
+                            </Button>
+                          )}
                         </div>
                       )}
                     </m.div>

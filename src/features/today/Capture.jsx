@@ -3,10 +3,11 @@ import Sheet from '../../ui/Sheet';
 import Button from '../../ui/Button';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
-import { fetchWordBreakdown } from '../../services/ai';
-import { savePendingWord, checkWordExists } from '../../services/db';
-import { useData } from '../../data/DataProvider';
+import { fetchWordBreakdown, prefetchPracticeHints } from '../../services/ai';
+import { savePendingWord, checkWordExists, getUserEnglishLevel } from '../../services/db';
+import { useData, useWords } from '../../data/DataProvider';
 import { safeStr, toCollocations, toCommonMistakes, renderMistake } from '../words/wordFormat';
+import { findExactWord, findRelatedWord, sampleDictionaryPool } from '../words/wordFamily';
 
 const sectionLabel = {
   fontSize: '12px',
@@ -22,15 +23,28 @@ export function Capture({
   onPractice = () => {},
   onOpenInWords = () => {}
 }) {
-  const { currentUser } = useData();
+  const { currentUser, settings } = useData();
+  const { allWords = [], savedWords = [], loaded } = useWords() || {};
 
   const [inputWord, setInputWord] = useState('');
   const [contextInput, setContextInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [searchMsg, setSearchMsg] = useState(null); // { type: 'error' | 'info', text }
+  const [relatedMatch, setRelatedMatch] = useState(null);
+  const [overriddenWord, setOverriddenWord] = useState('');
+  const [sheetRelatedMatch, setSheetRelatedMatch] = useState(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [wordData, setWordData] = useState(null);
   const [speaking, setSpeaking] = useState(false);
+
+  const isWordKnown = async (w) => {
+    if (!w) return false;
+    const key = w.trim().toLowerCase();
+    if (loaded) {
+      return !!findExactWord(key, [...allWords, ...savedWords]);
+    }
+    return checkWordExists(currentUser.uid, key);
+  };
 
   const handleSpeak = (text) => {
     if (typeof window !== 'undefined' && window.speechSynthesis) {
@@ -46,31 +60,45 @@ export function Capture({
   };
 
   // Same flow as the classic Today page lookup.
-  const handleLookup = async () => {
+  const handleLookup = async (bypassRelatedCheck = false) => {
     if (!inputWord.trim() || loading || !currentUser?.uid) return;
     setLoading(true);
     setWordData(null);
     setSearchMsg(null);
+    setSheetRelatedMatch(null);
     triggerHaptic('light');
     try {
       const typed = inputWord.trim();
-      // Check duplicates before opening the sheet, so a known word gets an
-      // inline note instead of a sheet that opens and snaps shut.
-      const exists = await checkWordExists(currentUser.uid, typed);
+      const existingPool = [...allWords, ...savedWords];
+      // Fast duplicate check (instant when data is loaded, falls back to server if not)
+      const exists = await isWordKnown(typed);
       if (exists) {
+        setRelatedMatch(null);
         triggerHaptic('error');
         setSearchMsg({ type: 'error', text: `"${typed}" is already in your words.` });
         return;
       }
+
+      const isOverridden = bypassRelatedCheck === true || overriddenWord === typed.toLowerCase();
+      if (loaded && !isOverridden) {
+        const related = findRelatedWord(typed, existingPool);
+        if (related) {
+          setRelatedMatch(related.match);
+          return;
+        }
+      }
+      setRelatedMatch(null);
+
       setSheetOpen(true);
-      const data = await fetchWordBreakdown(typed, contextInput.trim());
+      const ctx = contextInput.trim();
+      const data = await fetchWordBreakdown(typed, ctx);
       if (!data?.isValid) {
         setSheetOpen(false);
         setSearchMsg({ type: 'error', text: `"${typed}" doesn't seem to be a valid English word.` });
         return;
       }
       if (data.word.toLowerCase() !== typed.toLowerCase()) {
-        const correctedExists = await checkWordExists(currentUser.uid, data.word);
+        const correctedExists = await isWordKnown(data.word);
         if (correctedExists) {
           setSheetOpen(false);
           setSearchMsg({ type: 'error', text: `Corrected to "${data.word}", which is already in your words.` });
@@ -79,7 +107,30 @@ export function Capture({
         setSearchMsg({ type: 'info', text: `Spelling corrected to "${data.word}".` });
         setInputWord(data.word);
       }
-      setWordData(data);
+      if (!isOverridden) {
+        const postRelated = findRelatedWord(data.word, existingPool, data.wordFamily);
+        if (postRelated) {
+          setSheetRelatedMatch(postRelated.match);
+        }
+      }
+      const enriched = ctx ? { ...data, contextSentence: ctx } : data;
+      setWordData(enriched);
+
+      // Prefetch personalized, level- & dictionary-aware practice hints in the background
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        const resolveLevel = settings?.englishLevel
+          ? Promise.resolve(settings.englishLevel)
+          : getUserEnglishLevel(currentUser.uid).then(cfg => cfg?.level || 1).catch(() => 1);
+        resolveLevel.then((userLevel) => {
+          prefetchPracticeHints(currentUser.uid, enriched.word, {
+            definition: enriched.definition || '',
+            contextSentence: ctx,
+            wordFamily: enriched.wordFamily || [],
+            dictionaryWords: sampleDictionaryPool(allWords, enriched.word, enriched.wordFamily, 20),
+            userLevel
+          });
+        }).catch(() => {});
+      }
     } catch {
       setSheetOpen(false);
       setSearchMsg({ type: 'error', text: 'Failed to look up word. Please try again.' });
@@ -94,6 +145,9 @@ export function Capture({
     setSheetOpen(false);
     setInputWord('');
     setContextInput('');
+    setRelatedMatch(null);
+    setOverriddenWord('');
+    setSheetRelatedMatch(null);
   };
 
   // Optimistic: Firestore applies the write to the local cache at once (the
@@ -157,7 +211,12 @@ export function Capture({
           className="inp"
           placeholder="Type or paste a word"
           value={inputWord}
-          onChange={(e) => { setInputWord(e.target.value); if (searchMsg) setSearchMsg(null); }}
+          onChange={(e) => {
+            setInputWord(e.target.value);
+            if (searchMsg) setSearchMsg(null);
+            if (relatedMatch) setRelatedMatch(null);
+            if (overriddenWord) setOverriddenWord('');
+          }}
           onKeyDown={(e) => e.key === 'Enter' && handleLookup()}
           autoComplete="off"
           spellCheck="false"
@@ -200,7 +259,7 @@ export function Capture({
         {/* Look it up Button */}
         <Button
           variant="secondary"
-          onClick={handleLookup}
+          onClick={() => handleLookup(false)}
           disabled={loading || !inputWord.trim()}
           style={{
             height: '44px',
@@ -230,6 +289,73 @@ export function Capture({
             }}
           >
             {searchMsg.text}
+          </div>
+        )}
+
+        {relatedMatch && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              padding: '12px 14px',
+              borderRadius: '12px',
+              fontSize: '14px',
+              lineHeight: 1.45,
+              background: 'var(--accbg)',
+              color: 'var(--fg)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px'
+            }}
+          >
+            <div>
+              You already have <strong style={{ color: 'var(--acc2)' }}>{relatedMatch.word}</strong> in your words, which shares the same core meaning.
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="press"
+                onClick={() => {
+                  const target = relatedMatch;
+                  resetCapture();
+                  onOpenInWords(target);
+                }}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  background: 'var(--acc)',
+                  color: '#fff',
+                  border: 'none',
+                  cursor: 'pointer'
+                }}
+              >
+                Open {relatedMatch.word}
+              </button>
+              <button
+                type="button"
+                className="press"
+                onClick={() => {
+                  const typedKey = inputWord.trim().toLowerCase();
+                  setOverriddenWord(typedKey);
+                  setRelatedMatch(null);
+                  handleLookup(true);
+                }}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  fontSize: '13px',
+                  fontWeight: 600,
+                  background: 'var(--well)',
+                  color: 'var(--fg2)',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  cursor: 'pointer'
+                }}
+              >
+                Look up anyway
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -262,6 +388,51 @@ export function Capture({
             >
               New word
             </span>
+
+            {sheetRelatedMatch && (
+              <div
+                role="status"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  fontSize: '13.5px',
+                  lineHeight: 1.4,
+                  background: 'var(--accbg)',
+                  color: 'var(--fg)',
+                  marginBottom: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px'
+                }}
+              >
+                <span>
+                  Related to <strong style={{ color: 'var(--acc2)' }}>{sheetRelatedMatch.word}</strong> already in your words.
+                </span>
+                <button
+                  type="button"
+                  className="press"
+                  onClick={() => {
+                    const target = sheetRelatedMatch;
+                    resetCapture();
+                    onOpenInWords(target);
+                  }}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: '8px',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    background: 'var(--acc)',
+                    color: '#fff',
+                    border: 'none',
+                    cursor: 'pointer',
+                    flex: 'none'
+                  }}
+                >
+                  Open {sheetRelatedMatch.word}
+                </button>
+              </div>
+            )}
 
             {/* Headword & Audio Button */}
             <div

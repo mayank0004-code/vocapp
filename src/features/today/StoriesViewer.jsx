@@ -55,15 +55,20 @@ function ViewerBody({ stories, initialIndex, onClose, onAction }) {
     setCurrentIndex(index > 0 ? index - 1 : 0);
   };
 
+  const goNextRef = useRef(goNext);
+  goNextRef.current = goNext;
+  const goPrevRef = useRef(goPrev);
+  goPrevRef.current = goPrev;
+
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); onCloseRef.current(); }
-      else if (e.key === 'ArrowRight') goNext();
-      else if (e.key === 'ArrowLeft') goPrev();
+      else if (e.key === 'ArrowRight') goNextRef.current();
+      else if (e.key === 'ArrowLeft') goPrevRef.current();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+  }, []);
 
   useEffect(() => () => clearTimeout(pressRef.current?.timer), []);
 

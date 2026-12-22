@@ -48,6 +48,15 @@ import {
   Lock,
 } from '../components/Icons';
 import { springs } from '../motion/springs';
+import {
+  isRehabilitableMistake,
+  vaultRehabFromMistake,
+  matchesModelAnswer,
+  isUnchangedChallenge,
+  hasExerciseTargetWord,
+  normalizePillar,
+  pillarOfMistake,
+} from '../features/practice/craft';
 
 
 /* ── Pillar Theme Tokens ─────────────────────────────────── */
@@ -119,14 +128,14 @@ const SEED_BANK = {
       {
         type: 'spot-and-fix',
         word: 'resilient',
-        clunkySentence: 'The team was resilient yesterday, but today they gives up too easily.',
+        clunkySentence: 'The players were resilient yesterday, but today they gives up too easily.',
         options: [
-          'The team was resilient yesterday, but today they gives up too easily.',
-          'The team was resilient yesterday, but today they give up too easily.',
-          'The team is resilient yesterday, but today they giving up too easily.',
+          'The players were resilient yesterday, but today they gives up too easily.',
+          'The players were resilient yesterday, but today they give up too easily.',
+          'The players is resilient yesterday, but today they giving up too easily.',
         ],
         correctIndex: 1,
-        explanation: 'When talking about a group in the present ("they"), the action word drops the "s" sound: "they give up".',
+        explanation: 'When talking about multiple people ("they"), the verb drops the "s": "they give up".',
       },
       {
         type: 'spot-and-fix',
@@ -600,13 +609,26 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
   }, [xpDelta]);
 
   // Active pillar & tier
-  const [selectedPillar, setSelectedPillar] = useState('flow'); // Default to flow, users' top focus
-  const [selectedTier, setSelectedTier]     = useState(1);
-  const userSelectedPillarRef               = useRef(false);
+  const [selectedPillar, setSelectedPillar] = useState(() => (
+    targetPillar && PILLARS[targetPillar]
+      ? targetPillar
+      : (pillarOfMistake(targetMistake) || 'flow')
+  ));
+  const [selectedTier, setSelectedTier]     = useState(() => (
+    targetTier && [1, 2, 3, 4].includes(Number(targetTier)) ? Number(targetTier) : 1
+  ));
+  const userSelectedPillarRef               = useRef(Boolean(targetPillar || targetMistake));
   const recentWordsRef                      = useRef([]);
   const hasLoadedRealWordsRef               = useRef(false);
-  const targetMistakeRef                    = useRef(null);
+  const targetMistakeRef                    = useRef(targetMistake || null);
   const hasRecordedSlipForSessionRef        = useRef(false);
+  const loadSeqRef                          = useRef(0);
+  const selectedPillarRef                   = useRef(selectedPillar);
+  const selectedTierRef                     = useRef(selectedTier);
+  const latestVaultRef                      = useRef(vault);
+  selectedPillarRef.current = selectedPillar;
+  selectedTierRef.current = selectedTier;
+  latestVaultRef.current = vault;
 
   // Sync pillar when navigated from Insights habit card or mistake vault
   useEffect(() => {
@@ -621,10 +643,15 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
     if (targetTier && [1, 2, 3, 4].includes(Number(targetTier))) {
       setSelectedTier(Number(targetTier));
     }
-    if (targetMistake) {
-      targetMistakeRef.current = targetMistake;
+    targetMistakeRef.current = targetMistake || null;
+    if (targetMistake && !targetPillar) {
+      const mPillar = pillarOfMistake(targetMistake);
+      if (mPillar && PILLARS[mPillar]) {
+        userSelectedPillarRef.current = true;
+        setSelectedPillar(mPillar);
+      }
     }
-  }, [targetTier, targetMistake]);
+  }, [targetTier, targetMistake, targetPillar]);
 
   // Exercise Deck State
   const [currentExercise, setCurrentExercise]   = useState(null);
@@ -679,6 +706,7 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
     if (navigator.vibrate) navigator.vibrate(15);
     setTuneUpActive(true);
     userSelectedPillarRef.current = true;
+    targetMistakeRef.current = null;
     setSelectedPillar(recommendedPillar);
     setSelectedTier(1);
     loadNextExercise(recommendedPillar, 1);
@@ -712,7 +740,7 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
       // If initial exercise was loaded with mock fallback, re-trigger with real dictionary words
       if (!hasLoadedRealWordsRef.current && wordsList.length > 0) {
         hasLoadedRealWordsRef.current = true;
-        loadNextExercise(selectedPillar, selectedTier, wordsList, vault);
+        loadNextExercise(selectedPillarRef.current, selectedTierRef.current, wordsList, latestVaultRef.current);
       }
     });
 
@@ -772,6 +800,7 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
   }, [selectedPillar, selectedTier]);
 
   const loadNextExercise = async (pillar, tier, wordsListOverride = null, vaultListOverride = null) => {
+    const seq = ++loadSeqRef.current;
     setDeckLoading(true);
     setSelectedOption(null);
     setSwappedToken(null);
@@ -786,17 +815,25 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
     const vaultPool = vaultListOverride || vault;
     hasRecordedSlipForSessionRef.current = false;
 
-    // 1. Check for targeted vault mistake passed from Insights
-    let targetedMistake = null;
-    if (tier === 3 && targetMistakeRef.current) {
-      targetedMistake = targetMistakeRef.current;
-      targetMistakeRef.current = null;
-    }
+    // 1. Resolve Tier 3 vault mistake (keep targetMistakeRef intact across StrictMode double-effects)
+    const rehabilitablePool = (vaultPool || []).filter(isRehabilitableMistake);
+    const targetedMistake =
+      tier === 3 && targetMistakeRef.current && !targetMistakeRef.current.isRedeemed && !targetMistakeRef.current.fixed
+        ? targetMistakeRef.current
+        : null;
+    const vaultMistake = tier === 3
+      ? (targetedMistake
+        || rehabilitablePool.find(m => (normalizePillar(m.pillar) || pillarOfMistake(m)) === pillar)
+        || rehabilitablePool[0]
+        || null)
+      : null;
 
     // 2. Intelligent Word Picker prioritizing Mistake Vault & Due Words with Anti-Repetition
     let chosenWordObj = null;
-    if (targetedMistake?.word) {
-      chosenWordObj = { word: targetedMistake.word, definition: '' };
+    if (vaultMistake?.word) {
+      chosenWordObj =
+        wordsPool?.find(w => w.word?.toLowerCase() === vaultMistake.word.toLowerCase()) ||
+        { word: vaultMistake.word, definition: '' };
     } else if (wordsPool && wordsPool.length > 0) {
       // Exclude recently seen words in this session
       let candidateWords = wordsPool.filter(w => !recentWordsRef.current.includes(w.word));
@@ -829,14 +866,17 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
       chosenWordObj = { word: 'resilient', definition: 'able to recover quickly' };
     }
 
-    // 3. Pick a vault mistake if tier is 3
-    const vaultMistake = targetedMistake || vaultPool.find(m =>
-      m.errorTags?.some(t => t.toLowerCase().includes(pillar)) && !m.isRedeemed
-    ) || vaultPool.find(m => !m.isRedeemed) || vaultPool[0] || null;
-
     // Check offline seed bank first for instant response
     const seeds = SEED_BANK[pillar]?.[tier];
     const localSeed = seeds ? seeds[Math.floor(Math.random() * seeds.length)] : null;
+
+    if (tier === 3 && vaultMistake?.originalSentence) {
+      if (seq === loadSeqRef.current) {
+        setCurrentExercise(vaultRehabFromMistake(vaultMistake, userEnglishLevel || 1));
+        setDeckLoading(false);
+      }
+      return;
+    }
 
     try {
       const mistakePatterns = await getUserMistakePatterns(currentUser.uid);
@@ -854,17 +894,27 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
         vaultMistake,
         mistakePatterns,
         dictionaryWords,
-        userEnglishLevel
+        userEnglishLevel,
+        {
+          supportedTypes: [
+            'spot-and-fix',
+            'tap-to-swap',
+            'nuance-duel',
+            'vault-rehab',
+            'creative-synthesis'
+          ]
+        }
       );
+      if (seq !== loadSeqRef.current) return;
       if (aiExercise) {
         setCurrentExercise({
           ...aiExercise,
-          vaultMistakeId: vaultMistake?.id || null,
+          vaultMistakeId: tier === 3 ? (vaultMistake?.id || null) : null,
         });
       } else if (localSeed) {
         setCurrentExercise({
           ...localSeed,
-          vaultMistakeId: vaultMistake?.id || null,
+          vaultMistakeId: null,
         });
       } else {
         // Fallback default calibrated to selected tier
@@ -875,14 +925,15 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
             tier: 1,
             level: userEnglishLevel || 1,
             word: chosenWordObj.word,
-            clunkySentence: `The project was ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
+            clunkySentence: `The players were ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
             options: [
-              `The project was ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
-              `The project was ${chosenWordObj.word} yesterday, but today they give up too easily.`,
-              `The project is ${chosenWordObj.word} yesterday, and they giving up too easily.`,
+              `The players were ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
+              `The players were ${chosenWordObj.word} yesterday, but today they give up too easily.`,
+              `The players is ${chosenWordObj.word} yesterday, and they giving up too easily.`,
             ],
             correctIndex: 1,
-            explanation: `When speaking about a group ("they"), use "give up" instead of "gives up".`,
+            explanation: `When speaking about multiple people ("they"), use "give up" instead of "gives up".`,
+            vaultMistakeId: null,
           });
         } else if (tier === 2) {
           setCurrentExercise({
@@ -924,11 +975,12 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
         }
       }
     } catch {
+      if (seq !== loadSeqRef.current) return;
       // Offline / fallback to seed bank
       if (localSeed) {
         setCurrentExercise({
           ...localSeed,
-          vaultMistakeId: vaultMistake?.id || null,
+          vaultMistakeId: null,
         });
       } else {
         if (tier === 1) {
@@ -938,14 +990,15 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
             tier: 1,
             level: userEnglishLevel || 1,
             word: chosenWordObj.word,
-            clunkySentence: `The team was ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
+            clunkySentence: `The players were ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
             options: [
-              `The team was ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
-              `The team was ${chosenWordObj.word} yesterday, but today they give up too easily.`,
-              `The team is ${chosenWordObj.word} yesterday, and they giving up too easily.`,
+              `The players were ${chosenWordObj.word} yesterday, but today they gives up too easily.`,
+              `The players were ${chosenWordObj.word} yesterday, but today they give up too easily.`,
+              `The players is ${chosenWordObj.word} yesterday, and they giving up too easily.`,
             ],
             correctIndex: 1,
-            explanation: `When speaking about a group ("they"), use "give up" instead of "gives up".`,
+            explanation: `When speaking about multiple people ("they"), use "give up" instead of "gives up".`,
+            vaultMistakeId: null,
           });
         } else if (tier === 2) {
           setCurrentExercise({
@@ -1272,7 +1325,7 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
       recordStudioSlip(currentUser.uid, {
         pillar: 'context',
         tier: selectedTier,
-        word: currentExercise.word,
+        word: currentExercise.correctWord || currentExercise.correctMapping?.sentence1 || currentExercise.word,
         originalSentence: currentExercise.sentence1 ? currentExercise.sentence1.replace(/_{2,}/g, chosenWord) : '',
         reframedSentence: resolvedSentence || '',
         structuralDiagnosis: `Near-synonym confusion between "${currentExercise.word}" and "${currentExercise.synonymWord}". ${currentExercise.nuanceExplanation || ''}`,
@@ -1287,11 +1340,11 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
     if (navigator.vibrate) navigator.vibrate(10);
 
     const norm = s => (s || '').toLowerCase().trim();
-    const s1Target = norm(currentExercise.correctMapping?.sentence1 || currentExercise.word);
-    const s2Target = norm(currentExercise.correctMapping?.sentence2 || currentExercise.synonymWord);
+    const s1Target = currentExercise.correctMapping?.sentence1 || currentExercise.word;
+    const s2Target = currentExercise.correctMapping?.sentence2 || currentExercise.synonymWord;
 
-    const s1Correct = norm(nuanceSelection.sentence1) === s1Target;
-    const s2Correct = norm(nuanceSelection.sentence2) === s2Target;
+    const s1Correct = norm(nuanceSelection.sentence1) === norm(s1Target);
+    const s2Correct = norm(nuanceSelection.sentence2) === norm(s2Target);
     const isCorrect = s1Correct && s2Correct;
 
     const resolvedSentence = currentExercise.sentence1
@@ -1370,11 +1423,13 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
         xpLost: 5,
       }).catch(err => console.error("Error deducting craft XP:", err));
 
+      const wrongS1 = (currentExercise.sentence1 || '').replace(/_{2,}/g, nuanceSelection.sentence1);
+      const wrongS2 = (currentExercise.sentence2 || '').replace(/_{2,}/g, nuanceSelection.sentence2);
       recordStudioSlip(currentUser.uid, {
         pillar: 'context',
         tier: selectedTier,
-        word: currentExercise.word,
-        originalSentence: `${nuanceSelection.sentence1} vs ${nuanceSelection.sentence2}`,
+        word: s1Target || currentExercise.word,
+        originalSentence: wrongS1 && wrongS2 ? `${wrongS1} | ${wrongS2}` : `${nuanceSelection.sentence1} vs ${nuanceSelection.sentence2}`,
         reframedSentence: resolvedSentence || '',
         structuralDiagnosis: `Mismatched synonym contexts: "${currentExercise.word}" and "${currentExercise.synonymWord}".`,
         ruleOfThumb: currentExercise.hint || currentExercise.nuanceExplanation || '',
@@ -1385,7 +1440,7 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
   // Handle Text Submission in Tier 3 & 4
   const handleSubmitWriting = async (e) => {
     e?.preventDefault();
-    if (!userSubmission.trim() || isSubmitting) return;
+    if (!userSubmission.trim() || isSubmitting || feedback?.isMastered) return;
 
     // Client-side pre-flight: Minimum length check
     const words = userSubmission.trim().split(/\s+/);
@@ -1397,33 +1452,44 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
       return;
     }
 
-    // Client-side pre-flight: Verify target word presence
-    if (currentExercise?.word) {
-      const cleanWord = currentExercise.word.toLowerCase().replace(/[^a-z]/g, '');
-      const cleanSub = userSubmission.toLowerCase().replace(/[^a-z\s]/g, '');
-      const rootStem = cleanWord.length > 4 ? cleanWord.slice(0, cleanWord.length - 2) : cleanWord;
-      const hasTarget = cleanSub.includes(cleanWord) || cleanSub.includes(rootStem);
+    if (isUnchangedChallenge(userSubmission, currentExercise)) {
+      setFeedback({
+        isMastered: false,
+        nudge: 'Change or repair the original sentence rather than submitting it unchanged.',
+      });
+      return;
+    }
 
-      if (!hasTarget) {
-        setFeedback({
-          isMastered: false,
-          nudge: `Remember to weave the target word "${currentExercise.word}" into your sentence.`,
-        });
-        return;
-      }
+    // Client-side pre-flight: Verify target word presence (skipped if exact model answer matches)
+    const isExactModel = matchesModelAnswer(userSubmission, currentExercise);
+    if (!isExactModel && !hasExerciseTargetWord(currentExercise?.word, userSubmission, currentExercise)) {
+      setFeedback({
+        isMastered: false,
+        nudge: `Remember to weave the target word "${currentExercise.word}" into your sentence.`,
+      });
+      return;
     }
 
     setIsSubmitting(true);
     try {
-      const res = await evaluateCraftSubmission(
-        selectedPillar,
-        selectedTier,
-        currentExercise.word,
-        currentExercise.challenge || currentExercise.prompt,
-        userSubmission,
-        attemptCount,
-        userEnglishLevel
-      );
+      const res = isExactModel
+        ? {
+            isMastered: true,
+            feedback: 'Spot on! You nailed the exact revision.',
+            polishedVersion: userSubmission.trim(),
+            nudge: '',
+            habitKey: '',
+          }
+        : await evaluateCraftSubmission(
+            selectedPillar,
+            selectedTier,
+            currentExercise.word,
+            currentExercise.challenge || currentExercise.prompt,
+            userSubmission,
+            attemptCount,
+            userEnglishLevel,
+            currentExercise.samplePolished || currentExercise.reframedSentence || ''
+          );
 
       setFeedback(res);
 
@@ -1461,6 +1527,8 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
           redeemedMistakeId: selectedTier === 3 ? (currentExercise.vaultMistakeId || currentExercise.id) : null,
           wordUsed: currentExercise.word,
         }).catch(err => console.error(err));
+
+        if (selectedTier === 3) targetMistakeRef.current = null;
 
         // Advance habit mastery status on authentic Studio success
         recordStudioHabitSuccess(currentUser.uid, {
@@ -1632,6 +1700,7 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
                 key={p.id}
                 onClick={() => {
                   userSelectedPillarRef.current = true;
+                  targetMistakeRef.current = null;
                   setSelectedPillar(p.id);
                 }}
                 style={{
@@ -1712,6 +1781,7 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
                   setTimeout(() => setTierLockMessage(null), 3500);
                   return;
                 }
+                targetMistakeRef.current = null;
                 setSelectedTier(t.id);
               }}
               style={{
@@ -2366,7 +2436,10 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
                   </p>
                   <button
                     className="btn btn-primary"
-                    onClick={() => loadNextExercise(selectedPillar, selectedTier)}
+                    onClick={() => {
+                      targetMistakeRef.current = null;
+                      loadNextExercise(selectedPillar, selectedTier);
+                    }}
                   >
                     Try Next Exercise →
                   </button>
@@ -2523,7 +2596,10 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
 
                     <div style={{ display: 'flex', gap: 'var(--sp-2)', marginTop: 'var(--sp-2)' }}>
                       <button
-                        onClick={() => loadNextExercise(selectedPillar, selectedTier)}
+                        onClick={() => {
+                          targetMistakeRef.current = null;
+                          loadNextExercise(selectedPillar, selectedTier);
+                        }}
                         className="btn btn-primary"
                         style={{ flex: 1 }}
                       >
@@ -2578,7 +2654,10 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
 
                     <div style={{ display: 'flex', gap: 'var(--sp-2)', marginTop: 'var(--sp-2)' }}>
                       <button
-                        onClick={() => loadNextExercise(selectedPillar, selectedTier)}
+                        onClick={() => {
+                          targetMistakeRef.current = null;
+                          loadNextExercise(selectedPillar, selectedTier);
+                        }}
                         className="btn btn-primary"
                         style={{ flex: 1 }}
                       >
@@ -2595,11 +2674,29 @@ export default function Studio({ currentUser, targetPillar, targetTier, targetMi
                     borderLeft: '3px solid var(--color-warning)',
                   }}>
                     <p style={{ margin: '0 0 var(--sp-1)', fontSize: 'var(--type-sm)', fontWeight: 600, color: 'var(--color-warning)' }}>
-                      Spotlight Nudge (Attempt {attemptCount})
+                      Spotlight Nudge (Attempt {Math.max(1, attemptCount - 1)})
                     </p>
                     <p style={{ margin: 0, fontSize: 'var(--type-sm)', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                      {feedback.nudge}
+                      {feedback.nudge || feedback.feedback}
                     </p>
+                    {attemptCount >= 2 && (currentExercise?.samplePolished || currentExercise?.reframedSentence || feedback.polishedVersion) && (
+                      <button
+                        type="button"
+                        onClick={() => setUserSubmission(currentExercise?.samplePolished || currentExercise?.reframedSentence || feedback.polishedVersion)}
+                        className="btn-ghost"
+                        style={{
+                          marginTop: 'var(--sp-2)',
+                          padding: '4px 10px',
+                          fontSize: 'var(--type-xs)',
+                          fontWeight: 600,
+                          color: 'var(--accent-color, var(--color-primary))',
+                          borderRadius: 'var(--radius-pill)',
+                          border: '1px solid var(--border-color)',
+                        }}
+                      >
+                        Use coach’s version
+                      </button>
+                    )}
                   </div>
                 )}
               </m.div>

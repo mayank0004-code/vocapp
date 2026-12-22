@@ -63,29 +63,32 @@ export function hasPillarTaggedSlips(vault) {
 export function getTierUnlockStatus(pillarData = {}, vault = []) {
   const completions = pillarData?.tierCompletions || {};
   const totalPillarSolved = pillarData?.solved || 0;
+  const needSpot = Math.max(0, 3 - (completions[1] || 0));
+  const needPolish = Math.max(0, 3 - (completions[2] || 0));
+  const needRehab = Math.max(0, 2 - (completions[3] || 0));
   return {
     1: { unlocked: true, reason: '' },
     2: {
       unlocked: (completions[1] || 0) >= 3 || totalPillarSolved >= 3,
-      reason: `Complete ${Math.max(0, 3 - (completions[1] || 0))} more Spot & Fix drills to unlock Sentence Polish`,
+      reason: `Complete ${needSpot} more Spot & Fix ${needSpot === 1 ? 'drill' : 'drills'} to unlock Polish`,
     },
     3: {
       unlocked: (completions[2] || 0) >= 3 || (vault && vault.length > 0) || totalPillarSolved >= 6,
-      reason: `Complete ${Math.max(0, 3 - (completions[2] || 0))} more Polish drills to unlock Vault Rehabilitation`,
+      reason: `Complete ${needPolish} more Polish ${needPolish === 1 ? 'drill' : 'drills'} to unlock Vault Rehab`,
     },
     4: {
       unlocked: (completions[3] || 0) >= 2 || totalPillarSolved >= 8,
-      reason: `Complete ${Math.max(0, 2 - (completions[3] || 0))} more Vault Rehab drills to unlock Creative Writing`,
+      reason: `Complete ${needRehab} more Vault Rehab ${needRehab === 1 ? 'drill' : 'drills'} to unlock Craft`,
     },
   };
 }
 
 /* ── Audio Speech Synthesis (Studio.jsx playSentenceCadence) ── */
-export function playSentenceCadence(text) {
+export function playSentenceCadence(text, { rate = 0.9, onStart, onEnd } = {}) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return;
   window.speechSynthesis.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = 0.90;
+  utterance.rate = rate;
   utterance.pitch = 1.0;
   try {
     const voices = window.speechSynthesis.getVoices();
@@ -96,6 +99,11 @@ export function playSentenceCadence(text) {
     if (naturalVoice) utterance.voice = naturalVoice;
   } catch {
     // Fallback to browser default
+  }
+  if (onStart) utterance.onstart = onStart;
+  if (onEnd) {
+    utterance.onend = onEnd;
+    utterance.onerror = onEnd;
   }
   window.speechSynthesis.speak(utterance);
 }
@@ -111,6 +119,121 @@ export function shuffleArray(arr) {
   return copy;
 }
 
+/** Curated Offline Seed Bank (verbatim from Studio.jsx) */
+export function isRehabilitableMistake(mk) {
+  if (!mk || mk.isRedeemed || mk.fixed) return false;
+  const orig = typeof mk.originalSentence === 'string' ? mk.originalSentence.trim() : '';
+  if (!orig || orig.split(/\s+/).length < 3) return false;
+  if (/^[a-zA-Z_-]+\s+vs\.?\s+[a-zA-Z_-]+$/i.test(orig)) return false;
+  return true;
+}
+
+export function vaultRehabFromMistake(vm, level = 1) {
+  if (!vm?.originalSentence) return null;
+  const model = vm.reframedSentence || '';
+  return {
+    type: 'vault-rehab',
+    pillar: normalizePillar(vm.pillar) || pillarOfMistake(vm) || 'flow',
+    tier: 3,
+    level,
+    word: vm.word || 'eloquent',
+    challenge: vm.originalSentence,
+    hint: vm.ruleOfThumb || vm.structuralDiagnosis || 'Rewrite this sentence to fix the error while keeping its core meaning.',
+    samplePolished: model,
+    reframedSentence: model,
+    targetHabit: vm.habitKey || 'other',
+    vaultMistakeId: vm.id || null,
+  };
+}
+
+export function normalizeComparableSentence(str = '') {
+  return normalizeVariantSpelling(str)
+    .replace(/["\u201C\u201D]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[.!?]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isUnchangedChallenge(userInput, exercise) {
+  const isRehab = exercise?.type === 'vault-rehab' || Number(exercise?.tier) === 3;
+  if (!isRehab || !exercise?.challenge) return false;
+  const sub = normalizeComparableSentence(userInput);
+  return Boolean(sub) && sub === normalizeComparableSentence(exercise.challenge);
+}
+
+export function matchesModelAnswer(userInput, exercise) {
+  const sub = normalizeComparableSentence(userInput);
+  if (!sub) return false;
+  const challengeNorm = normalizeComparableSentence(exercise?.challenge || '');
+  if (challengeNorm && sub === challengeNorm) return false;
+  const candidates = [exercise?.samplePolished, exercise?.reframedSentence]
+    .map(normalizeComparableSentence)
+    .filter(Boolean);
+  return candidates.includes(sub);
+}
+
+function normalizeVariantSpelling(text = '') {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/manoeuvre/g, 'maneuver')
+    .replace(/manoeuvr/g, 'maneuver')
+    .replace(/([a-z]{2,})our\b/g, '$1or')
+    .replace(/([a-z]{2,})is(e|ed|es|ing|ation)\b/g, '$1iz$2')
+    .replace(/([a-z]{2,})ys(e|ed|es|ing)\b/g, '$1yz$2')
+    .replace(/([a-z]{2,})(t|b|v)re\b/g, '$1$2er')
+    .replace(/([a-z]{2,})ll(ed|ing|er)\b/g, '$1l$2');
+}
+
+function matchesWordToken(targetWord, text) {
+  const rawTarget = (targetWord || '').toLowerCase().trim();
+  if (!rawTarget) return true;
+  if (!text) return false;
+
+  const target = normalizeVariantSpelling(rawTarget).replace(/^[^a-z]+|[^a-z]+$/g, '');
+  const haystack = normalizeVariantSpelling(text);
+  if (!target) return true;
+
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`\\b${esc(target)}[a-z]*\\b`, 'i').test(haystack)) return true;
+
+  if (target.length > 4 && /(en|an)t$/i.test(target)) {
+    const stem = target.slice(0, -1);
+    if (new RegExp(`\\b${esc(stem)}[a-z]*\\b`, 'i').test(haystack)) return true;
+  }
+  if (target.length > 3 && target.endsWith('e')) {
+    const stem = target.slice(0, -1);
+    if (new RegExp(`\\b${esc(stem)}[a-z]*\\b`, 'i').test(haystack)) return true;
+  }
+  if (target.length > 3 && /[^aeiou]y$/i.test(target)) {
+    const stem = target.slice(0, -1);
+    if (new RegExp(`\\b${esc(stem)}(y|ies|ied|ying|ier|iest|ily|is|iz)?[a-z]*\\b`, 'i').test(haystack)) return true;
+  }
+  if (target.length > 5 && /(ed|es|er|ly|ic|al|is|us|ive)$/i.test(target)) {
+    const stem = target.slice(0, target.endsWith('ive') ? -3 : -2);
+    if (new RegExp(`\\b${esc(stem)}[a-z]*\\b`, 'i').test(haystack)) return true;
+  }
+  return false;
+}
+
+export function hasExerciseTargetWord(targetWord, text, exercise = null) {
+  if (!targetWord) return true;
+  if (!text) return false;
+  if (matchesWordToken(targetWord, text)) return true;
+
+  // Safeguard for Tier 3 Vault rehab: if neither the flawed challenge nor the model correction
+  // actually contains the slip's metadata `word` (e.g. a legacy near-synonym slip), don't trap the user.
+  if (exercise?.type === 'vault-rehab' || Number(exercise?.tier) === 3) {
+    const model = exercise.samplePolished || exercise.reframedSentence || '';
+    const inChallenge = matchesWordToken(targetWord, exercise.challenge || '');
+    const inModel = model ? matchesWordToken(targetWord, model) : false;
+    if (!inChallenge && !inModel) return true;
+  }
+  return false;
+}
+
 /* ── Curated Offline Seed Bank (verbatim from Studio.jsx) ── */
 export const SEED_BANK = {
   grammar: {
@@ -118,14 +241,14 @@ export const SEED_BANK = {
       {
         type: 'spot-and-fix',
         word: 'resilient',
-        clunkySentence: 'The team was resilient yesterday, but today they gives up too easily.',
+        clunkySentence: 'The players was resilient yesterday, but today they gives up too easily.',
         options: [
-          'The team was resilient yesterday, but today they gives up too easily.',
-          'The team was resilient yesterday, but today they give up too easily.',
-          'The team is resilient yesterday, but today they giving up too easily.',
+          'The players were resilient yesterday, but today they give up too easily.',
+          'The players was resilient yesterday, and today they gave up too easily.',
+          'The players are resilient yesterday, but today they give up too easily.',
         ],
-        correctIndex: 1,
-        explanation: 'When talking about a group in the present ("they"), the action word drops the "s" sound: "they give up".',
+        correctIndex: 0,
+        explanation: 'Plural subject "players" takes "were" in the past clause, and "today" shifts to present plural "give up".',
       },
       {
         type: 'spot-and-fix',
@@ -169,7 +292,7 @@ export const SEED_BANK = {
         word: 'candid',
         beforeText: 'In his recent interviews, he ',
         afterText: ' candid reflections about the lessons he learned.',
-        currentWeakToken: 'shares',
+        currentWeakToken: 'share',
         swappableTokens: ['share', 'shares', 'is shared'],
         correctToken: 'shares',
         polishedSentence: 'In his recent interviews, he shares candid reflections about the lessons he learned.',
@@ -412,3 +535,357 @@ export const SEED_BANK = {
     ],
   },
 };
+
+/**
+ * Validate that an exercise actually matches the requested pillar and tier.
+ * Catches LLM drift (e.g., Grammar tense-drift hijacking Punctuation or Context,
+ * or an unrelated 3rd distractor option in Spot & Fix).
+ */
+export function validateExerciseForPillar(ex, pillar, tier) {
+  if (!ex || typeof ex !== 'object') return false;
+  const p = normalizePillar(pillar) || 'grammar';
+  const t = Number(tier) || 1;
+
+  if (ex.type === 'spot-and-fix') {
+    const opts = Array.isArray(ex.options) ? ex.options.filter(Boolean) : [];
+    if (opts.length !== 3) return false;
+    if (new Set(opts.map(o => o.trim().toLowerCase())).size < 3) return false;
+    const idx = Number(ex.correctIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx > 2) return false;
+
+    // Ensure all 3 options are variations of the same core sentence (>= 40% shared tokens)
+    const toWordSet = (s) => new Set(
+      String(s).toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(w => w.length > 2)
+    );
+    const sets = opts.map(toWordSet);
+    const overlap = (a, b) => {
+      const denom = Math.max(1, Math.min(a.size, b.size));
+      let hits = 0;
+      a.forEach(w => { if (b.has(w)) hits++; });
+      return hits / denom;
+    };
+    if (overlap(sets[0], sets[1]) < 0.4 || overlap(sets[0], sets[2]) < 0.4 || overlap(sets[1], sets[2]) < 0.4) {
+      return false;
+    }
+
+    // Punctuation drills MUST vary punctuation or boundary structure across options
+    if (p === 'punctuation') {
+      const punctSigs = new Set(opts.map(o => o.replace(/[a-zA-Z0-9\s']/g, '')));
+      const strippedWords = new Set(opts.map(o => o.toLowerCase().replace(/[^a-z\s]/g, '').replace(/\s+/g, ' ').trim()));
+      // If all options have identical punctuation AND only differ in words (tense hijack!), reject
+      if (punctSigs.size < 2 && strippedWords.size >= 2) return false;
+    }
+
+    // Context & Flow drills must not be pure 1-verb tense swaps (e.g. refuses/refused/refuse)
+    if (p === 'context' || p === 'flow') {
+      const onlyTenseSwap = (() => {
+        const w0 = opts[0].toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/);
+        const w1 = opts[1].toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/);
+        const w2 = opts[2].toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/);
+        if (w0.length !== w1.length || w1.length !== w2.length) return false;
+        const diffs = [];
+        for (let i = 0; i < w0.length; i++) {
+          if (w0[i] !== w1[i] || w1[i] !== w2[i]) diffs.push([w0[i], w1[i], w2[i]]);
+        }
+        if (diffs.length === 0 || diffs.length > 2) return false;
+        // If every differing slot shares a 4-char verb stem (e.g. refuse/refuses/refused, remain/remained/remains)
+        return diffs.every(([a, b, c]) => {
+          const prefix = Math.min(a.length, b.length, c.length, 4);
+          return prefix >= 3 && a.slice(0, prefix) === b.slice(0, prefix) && b.slice(0, prefix) === c.slice(0, prefix);
+        });
+      })();
+      if (onlyTenseSwap) return false;
+    }
+    return true;
+  }
+
+  if (ex.type === 'tap-to-swap') {
+    if (typeof ex.beforeText !== 'string' || typeof ex.afterText !== 'string') return false;
+    const tokens = Array.isArray(ex.swappableTokens) ? ex.swappableTokens.filter(Boolean) : [];
+    if (tokens.length < 2 || !ex.correctToken) return false;
+    if (!tokens.some(tok => tok.toLowerCase() === String(ex.correctToken).toLowerCase())) return false;
+    // Reject drills where the pre-filled weak token is already identical to the correct token
+    if (ex.currentWeakToken && normStr(ex.currentWeakToken) === normStr(ex.correctToken)) return false;
+    // Prevent broken word gluing or missing space if before/after lacks boundary whitespace
+    const joined = `${ex.beforeText}${ex.correctToken}${ex.afterText}`;
+    if (!joined.trim() || (ex.word && !hasExerciseTargetWord(ex.word, joined))) return false;
+    return true;
+  }
+
+  if (ex.type === 'clause-builder') {
+    return Array.isArray(ex.clauses) && ex.clauses.length >= 3 && Boolean(ex.targetSentence || ex.clauses.join(' '));
+  }
+
+  if (ex.type === 'tap-to-punctuate') {
+    return Array.isArray(ex.segments) && ex.segments.length >= 2 &&
+      Array.isArray(ex.correctMarks) && ex.correctMarks.length === ex.segments.length - 1;
+  }
+
+  if (ex.type === 'nuance-duel') {
+    return Boolean(ex.synonymWord && normStr(ex.synonymWord) !== normStr(ex.word) && ex.sentence1);
+  }
+
+  if (t === 3) return ex.type === 'vault-rehab' && Boolean(ex.challenge);
+  if (t === 4) return ex.type === 'creative-synthesis' && Boolean(ex.prompt);
+  return true;
+}
+
+function normStr(s) {
+  return String(s || '').toLowerCase().trim();
+}
+
+/**
+ * Enrich a tap-to-swap exercise with 2 clean clickable decoy spans from beforeText/afterText
+ * so the user actively spots which phrase in the sentence is clunky before swapping it.
+ */
+export function enrichTapToSwap(ex) {
+  if (!ex || ex.type !== 'tap-to-swap') return ex;
+  if (Array.isArray(ex.distractorSpans) && ex.distractorSpans.length >= 2) return ex;
+  const pickSpan = (txt) => {
+    const words = String(txt || '').trim().replace(/^[,.;:—-]+|[,.;:—-]+$/g, '').split(/\s+/).filter(Boolean);
+    if (words.length < 3) return null;
+    const clean = words.find(w => /^[a-zA-Z]{4,}$/.test(w) && w.toLowerCase() !== normStr(ex.word));
+    return clean || null;
+  };
+  const d1 = pickSpan(ex.beforeText);
+  const d2 = pickSpan(ex.afterText);
+  const distractorSpans = [d1, d2].filter(Boolean);
+  return { ...ex, distractorSpans };
+}
+
+function extractBestSentence(wordObj) {
+  const candidates = [
+    wordObj?.example,
+    wordObj?.personalSentence,
+    wordObj?.factualSentence,
+    wordObj?.questionSentence,
+  ].filter(s => typeof s === 'string' && s.trim().split(/\s+/).length >= 6);
+  const target = normStr(wordObj?.word);
+  if (!target) return candidates[0] || '';
+  return candidates.find(s => hasExerciseTargetWord(target, s)) || candidates[0] || '';
+}
+
+function splitSentenceIntoChunks(sentence) {
+  const clean = String(sentence || '').trim();
+  if (!clean) return null;
+  // Prefer splitting on punctuation + connectors into 3-4 clean chunks
+  const raw = clean
+    .replace(/([,;—])\s+/g, '$1|')
+    .replace(/\s+(because|although|though|while|when|unless|yet|and|but|so|that|which|where|with|during|before|after)\s+/gi, '|$1 ')
+    .split('|')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  // Merge tiny chunks (< 2 words) into neighbors
+  const merged = [];
+  for (const chunk of raw) {
+    if (merged.length > 0 && chunk.split(/\s+/).length < 2) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${chunk}`.trim();
+    } else {
+      merged.push(chunk);
+    }
+  }
+  if (merged.length >= 3 && merged.length <= 5) return merged;
+
+  // Fallback: split evenly by word count into 4 chunks
+  const words = clean.split(/\s+/);
+  if (words.length < 8) return null;
+  const size = Math.ceil(words.length / 4);
+  const chunks = [];
+  for (let i = 0; i < words.length; i += size) {
+    chunks.push(words.slice(i, i + size).join(' '));
+  }
+  return chunks.length >= 3 ? chunks : null;
+}
+
+/**
+ * Build a 100% pillar-faithful, deck-word-centered drill locally using the word's
+ * stored sentence/collocations/metadata (or clean deck-word frames).
+ * Used when AI is unavailable, slow, or produces pillar-hijacked content.
+ */
+export function buildLocalDeckDrill(pillar, tier, wordObj, level = 1) {
+  const p = normalizePillar(pillar) || 'grammar';
+  const t = Number(tier) || 1;
+  const word = (wordObj?.word || 'resilient').trim();
+  const baseSentence = extractBestSentence(wordObj);
+
+  // 1. PUNCTUATION (Tier 1 & 2): interactive tap-to-punctuate or genuine punctuation spot-and-fix
+  if (p === 'punctuation' && t <= 2) {
+    // Try building a real tap-to-punctuate drill directly from the deck word's own sentence!
+    if (baseSentence) {
+      const m = baseSentence.match(/^(.+?)\s*([,;—])\s+(.+)$/);
+      if (m && m[1].split(/\s+/).length >= 3 && m[3].split(/\s+/).length >= 3) {
+        const mark = m[2];
+        if (t === 2 || Math.random() < 0.65) {
+          return {
+            type: 'tap-to-punctuate',
+            pillar: 'punctuation',
+            tier: t,
+            level,
+            word,
+            featureTag: mark === ';' ? 'Semicolon Boundary' : mark === '—' ? 'Em-Dash Aside' : 'Natural Breath Pause',
+            instruction: 'Tap the pause slot to place the punctuation mark that lets this sentence breathe.',
+            segments: [m[1].trim(), m[3].trim()],
+            correctMarks: [mark],
+            allowedMarks: ['none', ',', ';', '—'],
+            targetSentence: `${m[1].trim()}${mark} ${m[3].trim()}`,
+            explanation: `A "${mark}" pause separates the two parts cleanly so the reader knows where the thought pivots.`,
+          };
+        }
+        const noMark = `${m[1].trim()} ${m[3].trim()}`;
+        const wrongMark = mark === ',' ? ';' : ',';
+        return {
+          type: 'spot-and-fix',
+          pillar: 'punctuation',
+          tier: t,
+          level,
+          word,
+          featureTag: 'Clause Punctuation',
+          clunkySentence: noMark,
+          options: [
+            noMark,
+            `${m[1].trim()}${mark} ${m[3].trim()}`,
+            `${m[1].trim()}${wrongMark} ${m[3].trim()}`,
+          ],
+          correctIndex: 1,
+          explanation: `Placing "${mark}" gives the reader a clear breath mark instead of running the thoughts together.`,
+        };
+      }
+    }
+
+    // Deck-word safe punctuation drills (works for any POS using natural framing)
+    if (t === 1) {
+      return {
+        type: 'tap-to-punctuate',
+        pillar: 'punctuation',
+        tier: 1,
+        level,
+        word,
+        featureTag: 'Semicolon Pivot',
+        instruction: 'Tap each slot to fix the run-on with native punctuation.',
+        segments: [`Her grasp of “${word}” was clear`, 'however', 'the rest of the team needed an example.'],
+        correctMarks: [';', ','],
+        allowedMarks: ['none', ',', ';', '—'],
+        targetSentence: `Her grasp of “${word}” was clear; however, the rest of the team needed an example.`,
+        explanation: 'Words like "however" joining two complete thoughts take a semicolon before them and a soft comma after.',
+      };
+    }
+    return {
+      type: 'tap-to-punctuate',
+      pillar: 'punctuation',
+      tier: 2,
+      level,
+      word,
+      featureTag: 'Introductory Pause',
+      instruction: 'Tap each slot to punctuate the opening phrase cleanly.',
+      segments: [`After hearing “${word}” used in context`, 'the whole paragraph clicked into place.'],
+      correctMarks: [','],
+      allowedMarks: ['none', ',', ';', '—'],
+      targetSentence: `After hearing “${word}” used in context, the whole paragraph clicked into place.`,
+      explanation: 'An introductory phrase sets the stage—a single comma signals where the main thought begins.',
+    };
+  }
+
+  // 2. FLOW & SENTENCE FORMATION (Tier 1 & 2): clause-builder or connector polish around deck word
+  if (p === 'flow' && t <= 2) {
+    const chunks = baseSentence ? splitSentenceIntoChunks(baseSentence) : null;
+    if (chunks && (t === 1 || Math.random() < 0.6)) {
+      return {
+        type: 'clause-builder',
+        pillar: 'flow',
+        tier: t,
+        level,
+        word,
+        featureTag: 'Native Clause Order',
+        instruction: 'Tap the phrases in order to assemble a smooth, natural sentence.',
+        clauses: chunks,
+        targetSentence: chunks.join(' '),
+        explanation: 'Leading with context and landing cleanly on the main action gives English prose natural momentum.',
+      };
+    }
+    if (t === 2) {
+      return {
+        type: 'tap-to-swap',
+        pillar: 'flow',
+        tier: 2,
+        level,
+        word,
+        featureTag: 'Contrast Transition',
+        beforeText: `The context made “${word}” feel clear, `,
+        afterText: ' a simpler synonym would have sounded too casual here.',
+        currentWeakToken: 'and so',
+        distractorSpans: ['context', 'simpler'],
+        swappableTokens: ['and so', 'whereas', 'because'],
+        correctToken: 'whereas',
+        polishedSentence: `The context made “${word}” feel clear, whereas a simpler synonym would have sounded too casual here.`,
+        explanation: '"Whereas" sets up a clean contrast between the two choices without stacking "and so".',
+      };
+    }
+    return {
+      type: 'clause-builder',
+      pillar: 'flow',
+      tier: 1,
+      level,
+      word,
+      featureTag: 'Concessive Fronting',
+      instruction: 'Tap the phrases in order to build a balanced sentence.',
+      clauses: [`Even though “${word}” felt unfamiliar at first,`, 'seeing it in a vivid scene', 'made its tone click', 'almost immediately.'],
+      targetSentence: `Even though “${word}” felt unfamiliar at first, seeing it in a vivid scene made its tone click almost immediately.`,
+      explanation: 'Opening with "Even though..." lets the resolution land cleanly at the end in one smooth breath.',
+    };
+  }
+
+  // 3. CONTEXT & SALIENT FEATURES (Tier 1 & 2): collocations / register / nuance
+  if (p === 'context' && t <= 2) {
+    if (baseSentence && t === 1) {
+      return {
+        type: 'clause-builder',
+        pillar: 'context',
+        tier: 1,
+        level,
+        word,
+        featureTag: 'Word in Natural Habitat',
+        instruction: 'Build the sentence so the word lands in its natural context.',
+        clauses: splitSentenceIntoChunks(baseSentence) || [
+          `In a formal editorial,`,
+          `the writer chose “${word}”`,
+          `to capture the subtle shift`,
+          `without sounding dramatic.`
+        ],
+        targetSentence: (splitSentenceIntoChunks(baseSentence) || [
+          `In a formal editorial,`,
+          `the writer chose “${word}”`,
+          `to capture the subtle shift`,
+          `without sounding dramatic.`
+        ]).join(' '),
+        explanation: 'Seeing the word sit inside its real register trains your ear for where it naturally belongs.',
+      };
+    }
+  }
+
+  // 4. GRAMMAR (Tier 1 & 2): clause-builder or seed bank adapted cleanly
+  if (p === 'grammar' && t === 2 && baseSentence) {
+    const chunks = splitSentenceIntoChunks(baseSentence);
+    if (chunks) {
+      return {
+        type: 'clause-builder',
+        pillar: 'grammar',
+        tier: 2,
+        level,
+        word,
+        featureTag: 'Subject–Verb Harmony',
+        instruction: 'Assemble the sentence keeping subject, tense, and modifiers aligned.',
+        clauses: chunks,
+        targetSentence: chunks.join(' '),
+        explanation: 'Keeping modifiers close to the words they describe prevents awkward splits in English.',
+      };
+    }
+  }
+
+  // Fallback to curated SEED_BANK
+  const seeds = SEED_BANK[p]?.[t];
+  if (seeds && seeds.length > 0) {
+    return { ...seeds[Math.floor(Math.random() * seeds.length)], vaultMistakeId: null };
+  }
+  return null;
+}

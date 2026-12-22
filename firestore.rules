@@ -2,9 +2,28 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Each user can read and write only their own data
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    // Shared global AI caches — Admin SDK only
+    match /dictionary_cache/{docId} { allow read, write: if false; }
+    match /word_aliases/{docId} { allow read, write: if false; }
+    match /flashcard_cache/{docId} { allow read, write: if false; }
+    match /cloze_pool/{docId} { allow read, write: if false; }
+    match /practice_hints_cache/{docId} { allow read, write: if false; }
+    match /exercise_pool/{docId} { allow read, write: if false; }
+    match /cache_hit_shards/{docId} { allow read, write: if false; }
+    match /cache_reports/{docId} { allow read, write: if false; }
+
+    // Server-managed seen-state ring buffer (prevent client tampering)
+    match /users/{userId}/cacheState/{docId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    // All other user-owned subcollections (depth >= 2 verified in src/services/db.js)
+    // NOTE: Explicit exclusion prevents overlapping OR-allow with cacheState above.
+    match /users/{userId}/{collectionId}/{docId=**} {
+      allow read, write: if request.auth != null
+        && request.auth.uid == userId
+        && collectionId != 'cacheState';
     }
   }
 }

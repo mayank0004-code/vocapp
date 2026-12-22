@@ -39,6 +39,8 @@ vi.mock('../../data/DataProvider', () => ({
 }));
 
 import { DrillPage } from '../../features/practice/DrillPage';
+import { recordCraftProgress } from '../../services/db';
+import { evaluateCraftSubmission } from '../../services/ai';
 const wait = (ms) => act(() => new Promise(r => setTimeout(r, ms)));
 
 describe('drill advances', () => {
@@ -54,4 +56,43 @@ describe('drill advances', () => {
     await wait(1500);
     expect(/Option A2/.test(txt())).toBe(true);
   }, 20000);
+
+  it('redeems a Tier 3 Vault mistake when the user types its reframed sentence even if the word is outside dictionary', async () => {
+    window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    vi.mocked(recordCraftProgress).mockClear();
+    vi.mocked(evaluateCraftSubmission).mockClear();
+
+    const targetedMistake = {
+      id: 'm-ephemeral',
+      word: 'ephemeral',
+      pillar: 'grammar',
+      originalSentence: 'The joy was ephemeral and they forgets it.',
+      reframedSentence: 'The joy was ephemeral, yet they remembered it.',
+      ruleOfThumb: 'Keep tense consistent across the clause.',
+    };
+
+    render(
+      <LazyMotion features={domMax}>
+        <DrillPage skillId={0} initialTier={3} mistake={targetedMistake} />
+      </LazyMotion>
+    );
+    await wait(400);
+
+    expect(screen.getByText(/The joy was ephemeral and they forgets it\./i)).toBeTruthy();
+
+    const textarea = screen.getByPlaceholderText(/Rewrite with natural harmony/i);
+    fireEvent.change(textarea, { target: { value: 'The joy was ephemeral, yet they remembered it.' } });
+    fireEvent.click(screen.getByText(/Redeem sentence/i));
+    await wait(200);
+
+    expect(document.body.textContent).toMatch(/Mastered/i);
+    expect(evaluateCraftSubmission).not.toHaveBeenCalled();
+    expect(recordCraftProgress).toHaveBeenCalledWith(
+      'u1',
+      expect.objectContaining({
+        tier: 3,
+        redeemedMistakeId: 'm-ephemeral',
+      })
+    );
+  });
 });

@@ -63,6 +63,7 @@ export function Write({
   const hintsSettledRef = useRef(false);
   const latestCtxRef = useRef({ allWords, wordData, userLevelProp, settings });
   const advanceTimerRef = useRef(null);
+  const activeSlipPromiseRef = useRef(null);
 
   const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
   const canFetchHints = Boolean(currentUser?.uid && word && !isOffline);
@@ -163,6 +164,7 @@ export function Write({
       advanceTimerRef.current = null;
     }
     onProgress(step);
+    activeSlipPromiseRef.current = null;
     setInput('');
     setFeedback(null);
     setCoachingState(IDLE_COACHING);
@@ -234,17 +236,45 @@ export function Write({
 
       // Logging runs in the background: a failed write must not turn a
       // successful evaluation into an error for the user.
-      savePracticeResult(currentUser.uid, ev.isCorrect, ev.errorTags, {
-        word,
-        originalSentence: trimmedInput,
-        reframedSentence: ev.reframedSentence || '',
-        structuralDiagnosis: ev.structuralDiagnosis || '',
-        habitAlert: ev.habitAlert || '',
-        ruleOfThumb: ev.ruleOfThumb || '',
-        coachHint: ev.coachHint || '',
-        habitKey: ev.habitKey || diagnosedHabit || 'other',
-        isRevisionSuccess: isRevision && ev.isCorrect
-      }).catch(err => console.warn('Could not log practice result:', err));
+      const evTags = Array.isArray(ev.errorTags) ? ev.errorTags : [];
+      const evIsIncomplete = evTags.some(t => String(t || '').toLowerCase() === 'incomplete');
+      if (!ev.isCorrect && !evIsIncomplete && !activeSlipPromiseRef.current) {
+        activeSlipPromiseRef.current = savePracticeResult(currentUser.uid, false, ev.errorTags, {
+          word,
+          originalSentence: trimmedInput,
+          reframedSentence: ev.reframedSentence || '',
+          structuralDiagnosis: ev.structuralDiagnosis || '',
+          habitAlert: ev.habitAlert || '',
+          ruleOfThumb: ev.ruleOfThumb || '',
+          coachHint: ev.coachHint || '',
+          habitKey: ev.habitKey || 'other',
+          isRevisionAttempt: false,
+          isRevisionSuccess: false
+        }).catch(err => {
+          console.warn('Could not log practice result:', err);
+          return null;
+        });
+      } else {
+        const pendingSlipPromise = isRevision && ev.isCorrect ? activeSlipPromiseRef.current : null;
+        const hadLoggedSlip = Boolean(pendingSlipPromise);
+        (async () => {
+          const resolvedMistakeId = pendingSlipPromise ? await pendingSlipPromise : null;
+          await savePracticeResult(currentUser.uid, ev.isCorrect, ev.errorTags, {
+            word,
+            originalSentence: trimmedInput,
+            reframedSentence: ev.reframedSentence || '',
+            structuralDiagnosis: ev.structuralDiagnosis || '',
+            habitAlert: ev.habitAlert || '',
+            ruleOfThumb: ev.ruleOfThumb || '',
+            coachHint: ev.coachHint || '',
+            habitKey: ev.habitKey || diagnosedHabit || 'other',
+            isRevisionAttempt: isRevision,
+            isRevisionSuccess: hadLoggedSlip && ev.isCorrect,
+            isCoachModel,
+            resolvedMistakeId
+          });
+        })().catch(err => console.warn('Could not log practice result:', err));
+      }
 
       if (ev.isCorrect) {
         triggerHaptic('success');

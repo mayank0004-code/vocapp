@@ -592,6 +592,17 @@ export function recordReviewResult(userId, isCorrect, currentLevel) {
   });
 }
 
+function inferPillarFromTags(errorTags = []) {
+  for (const tag of Array.isArray(errorTags) ? errorTags : []) {
+    const lt = String(tag || '').toLowerCase();
+    if (lt.includes('grammar')) return 'grammar';
+    if (lt.includes('punct')) return 'punctuation';
+    if (lt.includes('context') || lt.includes('vocab')) return 'context';
+    if (lt.includes('flow')) return 'flow';
+  }
+  return null;
+}
+
 export async function savePracticeResult(userId, isCorrect, errorTags, mistakeData = null) {
   try {
     const statsRef = doc(db, 'users', userId, 'profile', 'stats');
@@ -611,28 +622,58 @@ export async function savePracticeResult(userId, isCorrect, errorTags, mistakeDa
     await setDoc(statsRef, updatePayload, { merge: true });
     await recordDailyActivity(userId);
 
-    // If mistakeData exists, log to mistakes collection tagged with source: 'practice'
-    // but DO NOT increment profile/mistakes or mutate profile/styleProfile
-    // so that Insights strictly derives its metrics from authentic Studio drills.
-    if (mistakeData && (!isCorrect || (errorTags && errorTags.length > 0) || mistakeData.isRevisionSuccess)) {
-      const mistakesRef = collection(db, 'users', userId, 'mistakes');
-      await addDoc(mistakesRef, {
+    const tags = Array.isArray(errorTags) ? errorTags : [];
+    const isIncomplete = tags.some(t => String(t || '').toLowerCase() === 'incomplete');
+    const isRevisionAttempt = Boolean(mistakeData?.isRevisionAttempt);
+    const isRevisionSuccess = Boolean(mistakeData?.isRevisionSuccess);
+
+    if (!mistakeData || isIncomplete) return null;
+
+    // Genuine first-attempt writing slip from the 3-sentence word-saving flow:
+    // feed into Mistake Vault, profile/mistakes, and profile/styleProfile via
+    // recordStudioSlip tagged source: 'word-writing' (keeps legacy 'practice' docs excluded).
+    if (!isCorrect && !isRevisionAttempt) {
+      const rawKey = mistakeData.habitKey && CANONICAL_HABITS[mistakeData.habitKey]
+        ? mistakeData.habitKey
+        : null;
+      const habitDef = rawKey ? CANONICAL_HABITS[rawKey] : null;
+      const pillar = habitDef?.pillar || inferPillarFromTags(tags) || 'flow';
+      const normalizedTags = [...new Set([...tags.filter(Boolean), pillar])];
+
+      return await recordStudioSlip(userId, {
+        pillar,
+        tier: 0,
         word: mistakeData.word || '',
         originalSentence: mistakeData.originalSentence || '',
         reframedSentence: mistakeData.reframedSentence || '',
         structuralDiagnosis: mistakeData.structuralDiagnosis || '',
-        habitAlert: mistakeData.habitAlert || '',
         ruleOfThumb: mistakeData.ruleOfThumb || '',
-        coachHint: mistakeData.coachHint || '',
-        habitKey: mistakeData.habitKey || (errorTags?.[0] || 'other'),
-        errorTags: errorTags || [],
-        isRevisionSuccess: !!mistakeData.isRevisionSuccess,
-        source: 'practice',
-        timestamp: new Date().getTime()
+        habitKey: rawKey || 'other',
+        errorTags: normalizedTags,
+        source: 'word-writing',
       });
     }
+
+    // Revision resolved: mark the logged slip as redeemed, and advance the
+    // diagnosed habit when the user wrote the fix themselves (not copied model).
+    if (isCorrect && isRevisionSuccess) {
+      if (mistakeData.resolvedMistakeId) {
+        try {
+          const mistakeDocRef = doc(db, 'users', userId, 'mistakes', mistakeData.resolvedMistakeId);
+          await setDoc(mistakeDocRef, { isRedeemed: true, redeemedAt: Date.now() }, { merge: true });
+        } catch (e) {
+          console.warn("Could not mark word-writing mistake as redeemed:", e);
+        }
+      }
+      if (!mistakeData.isCoachModel && mistakeData.habitKey && CANONICAL_HABITS[mistakeData.habitKey]) {
+        const pillar = CANONICAL_HABITS[mistakeData.habitKey].pillar || 'flow';
+        await recordStudioHabitSuccess(userId, { pillar, habitKey: mistakeData.habitKey });
+      }
+    }
+    return null;
   } catch (error) {
     console.error("Error saving practice result:", error);
+    return null;
   }
 }
 
@@ -647,6 +688,7 @@ export async function recordStudioSlip(userId, {
   habitKey = null,
   errorTags = null,
   exerciseSessionId = null,
+  source = 'studio',
 }) {
   try {
     const validPillar = ['grammar', 'flow', 'context', 'punctuation'].includes(pillar) ? pillar : 'flow';
@@ -672,7 +714,7 @@ export async function recordStudioSlip(userId, {
     );
     const habitDef = CANONICAL_HABITS[canonicalKey] || CANONICAL_HABITS['other'];
 
-    // 3. Add to mistakes collection with source: 'studio'
+    // 3. Add to mistakes collection with source ('studio' or 'word-writing')
     const mistakesRef = collection(db, 'users', userId, 'mistakes');
     const newDoc = await addDoc(mistakesRef, {
       word: (word || '').toLowerCase(),
@@ -683,9 +725,9 @@ export async function recordStudioSlip(userId, {
       habitKey: canonicalKey,
       errorTags: errorTags || [validPillar],
       pillar: validPillar,
-      tier: Number(tier) || 1,
+      tier: tier === null || tier === undefined ? 1 : (Number.isFinite(Number(tier)) ? Number(tier) : 1),
       isRedeemed: false,
-      source: 'studio',
+      source: source || 'studio',
       exerciseSessionId: exerciseSessionId || null,
       timestamp: Date.now(),
     });

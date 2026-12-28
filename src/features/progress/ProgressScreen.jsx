@@ -335,7 +335,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
       </div>
       {totalSlips === 0 ? (
         <p style={{ margin: '12px 0 0', fontSize: '14px', color: 'var(--fg3)', lineHeight: 1.5 }}>
-          No unassisted slips logged yet. As you finish drills in Practice, your grammar, flow, context and punctuation profile builds up here.
+          No unassisted slips logged yet. As you write sentences to save words and finish drills in Practice, your grammar, flow, context and punctuation profile builds up here.
         </p>
       ) : (
         <>
@@ -394,7 +394,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
         <>
           <span className="lab">Focus area</span>
           <h2>No focus area yet</h2>
-          <p>Once you log a few slips in Practice drills, the skill that trips you up most will show here with rules of thumb to try.</p>
+          <p>Once you log a few slips from word writing or Practice drills, the skill that trips you up most will show here with rules of thumb to try.</p>
         </>
       )}
       <Button
@@ -423,7 +423,7 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
         {habits.length === 0 ? (
           <li>
             <p style={{ margin: 0, padding: '12px 0', fontSize: '14px', color: 'var(--fg3)', lineHeight: 1.5 }}>
-              No recurring habits flagged yet. As you practice drills, your writing coach will track patterns like run-on sentences, comma splices or tense drift here.
+              No recurring habits flagged yet. As you write sentences to save words and practice drills, your writing coach will track patterns like run-on sentences, comma splices or tense drift here.
             </p>
           </li>
         ) : (

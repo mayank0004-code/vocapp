@@ -119,6 +119,49 @@ export function shuffleArray(arr) {
   return copy;
 }
 
+/**
+ * Strip sentence-start capitalization (first chunk) and trailing terminal
+ * punctuation (last chunk) from clause-builder tiles so players can't spot
+ * the opening or closing phrase by casing or period alone.
+ * Preserves "I" / contractions ("I'm") and ALL-CAPS acronyms.
+ */
+export function formatClauseChip(text, { isFirst = false, isLast = false } = {}) {
+  let out = String(text || '').trim();
+  if (!out) return out;
+  if (isLast) {
+    out = out.replace(/[.!?]+$/, '').trim();
+  }
+  if (isFirst) {
+    const m = out.match(/^([\u201C\u2018"'([]*)([A-Z])(.*)$/s);
+    if (m) {
+      const [, prefix, firstChar, rest] = m;
+      const firstWord = (firstChar + rest).split(/\s+/)[0] || '';
+      const isPronounI = /^I(?:['\u2019][a-z]+)?[^a-zA-Z]*$/.test(firstWord);
+      const isAcronym = /^[A-Z]{2,}/.test(firstWord);
+      if (!isPronounI && !isAcronym) {
+        out = `${prefix}${firstChar.toLowerCase()}${rest}`;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Look up a drill's target word in the user's dictionary.
+ * Checks exact lowercase match first, then matches any `wordFamily` form so
+ * inflected drill words (e.g. "succinctly") still find the base entry.
+ */
+export function findDictionaryWord(allWords = [], targetWord = '') {
+  const key = String(targetWord || '').toLowerCase().trim();
+  if (!key || !Array.isArray(allWords) || allWords.length === 0) return null;
+  const exact = allWords.find((w) => String(w?.word || '').toLowerCase().trim() === key);
+  if (exact) return exact;
+  return allWords.find((w) =>
+    Array.isArray(w?.wordFamily) &&
+    w.wordFamily.some((f) => typeof f === 'string' && f.toLowerCase().trim() === key)
+  ) || null;
+}
+
 /** Curated Offline Seed Bank (verbatim from Studio.jsx) */
 export function isRehabilitableMistake(mk) {
   if (!mk || mk.isRedeemed || mk.fixed) return false;

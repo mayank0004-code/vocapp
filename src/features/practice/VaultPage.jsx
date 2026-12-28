@@ -22,7 +22,7 @@ function formatWhen(value) {
 }
 
 const EMPTY_COPY = [
-  'No slips yet. Mistakes from your Practice drills land here.',
+  'No slips yet. Mistakes from Practice drills and word writing land here.',
   'Nothing to fix. Every slip is fixed.',
   'No fixed slips yet. Fix one to see it here.'
 ];
@@ -85,7 +85,7 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
           Mistake Vault
         </h1>
         <p style={{ margin: '0 0 16px', fontSize: '15px', color: 'var(--fg3)', lineHeight: 1.45 }}>
-          Every slip from your Practice drills. Try fixing a slip yourself before revealing the answer.
+          Every slip from Practice drills and word writing. Try fixing a slip yourself before revealing the answer.
         </p>
 
         {/* Tab Selector */}
@@ -175,8 +175,8 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
                   }}
                 >
                   {/* Top Word & Tag */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
                       <span
                         className="serif"
                         style={{ fontSize: '22px', fontStyle: 'italic', fontWeight: 500, color: 'var(--fg)' }}
@@ -186,6 +186,20 @@ export function VaultPage({ onBack, onFixMistake = () => {}, backLabel = 'Practi
                       {tag && (
                         <span style={{ fontSize: '12.5px', color: 'var(--fg3)', fontWeight: 500 }}>
                           · {tag}
+                        </span>
+                      )}
+                      {slip.source === 'word-writing' && (
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            padding: '2px 7px',
+                            borderRadius: '6px',
+                            background: 'var(--accbg)',
+                            color: 'var(--acc2)'
+                          }}
+                        >
+                          Word writing
                         </span>
                       )}
                     </div>

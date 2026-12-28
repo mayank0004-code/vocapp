@@ -37,6 +37,8 @@ import {
   validateExerciseForPillar,
   enrichTapToSwap,
   buildLocalDeckDrill,
+  formatClauseChip,
+  findDictionaryWord,
 } from './craft';
 
 const TIER_TABS = ['T1: Spot', 'T2: Polish', 'T3: Rehab', 'T4: Craft'];
@@ -282,7 +284,12 @@ export function DrillPage({
   // Stable shuffled chunks for Clause Builder
   const shuffledClauses = useMemo(() => {
     if (currentExercise?.type !== 'clause-builder' || !Array.isArray(currentExercise.clauses)) return [];
-    const indexed = currentExercise.clauses.map((text, origIdx) => ({ text, origIdx }));
+    const lastIdx = currentExercise.clauses.length - 1;
+    const indexed = currentExercise.clauses.map((text, origIdx) => ({
+      text,
+      displayText: formatClauseChip(text, { isFirst: origIdx === 0, isLast: origIdx === lastIdx }),
+      origIdx,
+    }));
     const shuffled = shuffleArray(indexed);
     // Avoid accidentally dealing already-solved order
     if (shuffled.length > 1 && shuffled.every((c, idx) => c.origIdx === idx)) {
@@ -295,6 +302,35 @@ export function DrillPage({
     () => getTierUnlockStatus(craftStats?.[pillar], vault),
     [craftStats, pillar, vault]
   );
+
+  // Dictionary recap shown ONLY after the attempt concludes (no answer leaks during the drill)
+  const recapWords = useMemo(() => {
+    if (!currentExercise) return [];
+    const candidates = currentExercise.type === 'nuance-duel'
+      ? [currentExercise.word, currentExercise.synonymWord]
+      : [currentExercise.word];
+    const seen = new Set();
+    const entries = [];
+    for (const raw of candidates) {
+      const match = findDictionaryWord(allWords, raw);
+      if (!match) continue;
+      const key = String(match.word || '').toLowerCase().trim();
+      if (!key || seen.has(key)) continue;
+      const pos = typeof (match.partOfSpeech || match.pos) === 'string' ? (match.partOfSpeech || match.pos).trim() : '';
+      const definition = typeof match.definition === 'string' ? match.definition.trim() : '';
+      const contextMeaning = typeof match.contextMeaning === 'string' ? match.contextMeaning.trim() : '';
+      const forms = [...new Set(
+        (Array.isArray(match.wordFamily) ? match.wordFamily : [])
+          .filter((f) => typeof f === 'string')
+          .map((f) => f.trim())
+          .filter((f) => f && f.toLowerCase() !== key)
+      )].slice(0, 6);
+      if (!definition && !contextMeaning && forms.length === 0) continue;
+      seen.add(key);
+      entries.push({ word: match.word, pos, definition, contextMeaning, forms });
+    }
+    return entries;
+  }, [allWords, currentExercise]);
 
   const pillarLevel = calcCraftLevel(craftStats?.[pillar]?.xp || 0, craftStats?.[pillar]?.tierCompletions);
 
@@ -1381,7 +1417,7 @@ export function DrillPage({
                               textAlign: 'left'
                             }}
                           >
-                            {shuffledClauses[poolIdx]?.text}
+                            {feedback ? shuffledClauses[poolIdx]?.text : shuffledClauses[poolIdx]?.displayText}
                           </button>
                         ))
                       )}
@@ -1416,7 +1452,7 @@ export function DrillPage({
                               textAlign: 'left'
                             }}
                           >
-                            {chunk.text}
+                            {chunk.displayText}
                           </button>
                         );
                       })}
@@ -2043,6 +2079,71 @@ export function DrillPage({
                           {feedback.ruleOfThumb && (
                             <div style={{ fontSize: '12.5px', color: 'var(--fg3)', lineHeight: 1.4 }}>
                               <strong style={{ color: 'var(--fg2)' }}>Native ear rule: </strong>{feedback.ruleOfThumb}
+                            </div>
+                          )}
+                          {recapWords.length > 0 && (
+                            <div
+                              style={{
+                                padding: '10px 12px',
+                                borderRadius: '12px',
+                                background: 'rgba(255, 255, 255, 0.04)',
+                                border: '1px solid var(--line)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '8px'
+                              }}
+                            >
+                              <span
+                                style={{
+                                  fontSize: '10.5px',
+                                  fontWeight: 600,
+                                  color: 'var(--mute)',
+                                  textTransform: 'uppercase',
+                                  letterSpacing: '0.05em'
+                                }}
+                              >
+                                Word recap
+                              </span>
+                              {recapWords.map((entry) => (
+                                <div key={entry.word} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                  <div style={{ fontSize: '13px', color: 'var(--fg2)', lineHeight: 1.4 }}>
+                                    <strong className="serif" style={{ fontSize: '14.5px', fontWeight: 500, color: 'var(--fg)' }}>
+                                      {entry.word}
+                                    </strong>
+                                    {entry.pos && (
+                                      <span style={{ color: 'var(--mute)', fontSize: '12px' }}> · {entry.pos}</span>
+                                    )}
+                                    {entry.definition && (
+                                      <span style={{ color: 'var(--fg2)' }}> — {entry.definition}</span>
+                                    )}
+                                  </div>
+                                  {entry.contextMeaning && (
+                                    <div style={{ fontSize: '12.5px', fontStyle: 'italic', color: 'var(--fg3)', lineHeight: 1.4 }}>
+                                      {entry.contextMeaning}
+                                    </div>
+                                  )}
+                                  {entry.forms.length > 0 && (
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px', marginTop: '2px' }}>
+                                      <span style={{ fontSize: '11.5px', color: 'var(--mute)' }}>Forms:</span>
+                                      {entry.forms.map((form) => (
+                                        <span
+                                          key={form}
+                                          style={{
+                                            fontSize: '11.5px',
+                                            padding: '1px 7px',
+                                            borderRadius: '999px',
+                                            background: 'rgba(124, 136, 255, 0.12)',
+                                            color: 'var(--acc2)',
+                                            fontWeight: 500
+                                          }}
+                                        >
+                                          {form}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
                             </div>
                           )}
                           {showRoundSummary && (

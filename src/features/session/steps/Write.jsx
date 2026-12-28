@@ -280,14 +280,18 @@ export function Write({
         triggerHaptic('success');
         const newSentences = { ...sentences, [cfg.key]: trimmedInput };
         setSentences(newSentences);
+        const normCmp = (s) => String(s || '').toLowerCase().trim().replace(/[.!?]+$/g, '').replace(/\s+/g, ' ');
+        const cleanReframed = ev.reframedSentence && normCmp(ev.reframedSentence) !== normCmp(trimmedInput)
+          ? ev.reframedSentence
+          : '';
         setFeedback({
           type: 'success',
           message: ev.feedback || (isRevision ? 'Structural issue resolved! Masterful revision.' : 'Well phrased!'),
-          reframed: ev.reframedSentence
+          reframed: cleanReframed
         });
         setCoachingState({ ...IDLE_COACHING, phase: 'success' });
 
-        const delay = isRevision || ev.reframedSentence ? 1400 : 900;
+        const delay = isRevision || cleanReframed ? 1400 : 900;
         advanceTimerRef.current = setTimeout(() => {
           advanceTimerRef.current = null;
           goToNextStep(newSentences);
@@ -409,7 +413,7 @@ export function Write({
           <span style={label('var(--org2)')}>What feels off</span>
           <p style={body}>{coach.structuralDiagnosis || coach.feedback}</p>
 
-          {coach.ruleOfThumb && (
+          {coach.ruleOfThumb && coach.ruleOfThumb.trim().toLowerCase() !== (coach.coachHint || '').trim().toLowerCase() && (
             <>
               <span style={{ ...label('var(--acc2)'), marginTop: '4px' }}>Quick tip</span>
               <p style={body}>{coach.ruleOfThumb}</p>
@@ -497,7 +501,10 @@ export function Write({
             borderRadius: '6px'
           }}
         >
-          {input.trim() ? input.trim().split(/\s+/).length : 0} words
+          {(() => {
+            const wc = input.trim() ? input.trim().split(/\s+/).length : 0;
+            return `${wc} ${wc === 1 ? 'word' : 'words'}`;
+          })()}
         </span>
       </div>
 
@@ -527,6 +534,7 @@ export function Write({
           size="default"
           onClick={handleSubmit}
           disabled={grading || isSuccess || !input.trim()}
+          style={{ opacity: grading || isSuccess || !input.trim() ? 0.45 : 1 }}
         >
           {grading ? <span className="spin" /> : null}
           {grading

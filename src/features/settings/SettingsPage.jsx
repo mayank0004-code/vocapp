@@ -385,6 +385,7 @@ export function SettingsPage({
 
             <div
               className="col"
+              aria-hidden={!pushReminders}
               style={{
                 gap: '12px',
                 opacity: pushReminders ? 1 : 0.4,
@@ -396,12 +397,16 @@ export function SettingsPage({
               <div className={`segc ${timingMode === 'custom' ? 'r' : ''}`}>
                 <span className="th" />
                 <button
+                  disabled={!pushReminders}
+                  tabIndex={pushReminders ? undefined : -1}
                   aria-pressed={timingMode === 'smart'}
                   onClick={() => handleTimingChange('smart')}
                 >
                   Smart timing
                 </button>
                 <button
+                  disabled={!pushReminders}
+                  tabIndex={pushReminders ? undefined : -1}
                   aria-pressed={timingMode === 'custom'}
                   onClick={() => handleTimingChange('custom')}
                 >
@@ -431,6 +436,8 @@ export function SettingsPage({
                   <input
                     type="time"
                     value={customTime}
+                    disabled={!pushReminders}
+                    tabIndex={pushReminders ? undefined : -1}
                     onChange={(e) => handleTimeInput(e.target.value)}
                     style={{
                       width: '130px',

@@ -1,4 +1,4 @@
-import { collection, doc, setDoc, getDocs, getDoc, query, where, deleteDoc, increment, addDoc, orderBy, limit, onSnapshot, arrayUnion } from 'firebase/firestore';
+import { collection, doc, setDoc, getDocs, getDoc, query, where, deleteDoc, increment, addDoc, orderBy, limit, onSnapshot, arrayUnion, runTransaction } from 'firebase/firestore';
 import { db, messaging } from '../firebase';
 import { getToken } from 'firebase/messaging';
 
@@ -194,13 +194,14 @@ export function getNextSRSInterval(currentInterval, isCorrect) {
   return 90; // Capped at 90 days maximum
 }
 
-export async function updateWordSRS(userId, wordId, isCorrect, currentInterval) {
+export async function updateWordSRS(userId, wordId, isCorrect, currentInterval, { usedHint = false } = {}) {
   try {
     const wordRef = doc(db, 'users', userId, 'vocabulary', wordId);
     
     // A word missing its interval would otherwise compute NaN and never be due again.
     if (!Number.isFinite(currentInterval) || currentInterval < 1) currentInterval = 1;
-    const newInterval = getNextSRSInterval(currentInterval, isCorrect);
+    // Hint-assisted recalls keep the current interval instead of graduating to the next milestone.
+    const newInterval = (isCorrect && usedHint) ? currentInterval : getNextSRSInterval(currentInterval, isCorrect);
     
     const nextReviewDate = new Date();
     nextReviewDate.setDate(nextReviewDate.getDate() + newInterval);
@@ -219,16 +220,24 @@ export async function updateWordSRS(userId, wordId, isCorrect, currentInterval) 
 }
 
 /**
- * Self-heals words previously pushed to overshooting intervals (~50-60+ days)
- * under the legacy x2 rule when they should have stopped at the 40-day milestone.
+ * Self-heals words previously pushed past the 40-day milestone ONLY when they
+ * sit in an impossible legacy x2 slot (between milestones, i.e., not 60 or 90)
+ * and haven't already been verified as a legitimate milestone graduation.
  */
 export async function healOvershotIntervals(userId, words) {
   if (!userId || !Array.isArray(words) || words.length === 0) return;
   const DAY_MS = 24 * 60 * 60 * 1000;
   const now = Date.now();
+  const VALID_MILESTONES = new Set(SRS_INTERVAL_MILESTONES);
 
   for (const word of words) {
-    if (word.id && typeof word.interval === 'number' && word.interval > 40 && word.interval <= 65) {
+    if (
+      word.id &&
+      typeof word.interval === 'number' &&
+      word.interval > 40 &&
+      word.interval <= 65 &&
+      !VALID_MILESTONES.has(word.interval)
+    ) {
       const msLeft = (word.nextReviewDate || 0) - now;
       const daysLeft = Math.round(msLeft / DAY_MS);
 
@@ -620,12 +629,17 @@ export async function savePracticeResult(userId, isCorrect, errorTags, mistakeDa
     }
 
     await setDoc(statsRef, updatePayload, { merge: true });
-    await recordDailyActivity(userId);
 
     const tags = Array.isArray(errorTags) ? errorTags : [];
     const isIncomplete = tags.some(t => String(t || '').toLowerCase() === 'incomplete');
     const isRevisionAttempt = Boolean(mistakeData?.isRevisionAttempt);
     const isRevisionSuccess = Boolean(mistakeData?.isRevisionSuccess);
+
+    // Only credit today's streak/activity when the learner completes a passing sentence
+    // or resolves a revision — never on an unrevised failed draft.
+    if (isCorrect || isRevisionSuccess) {
+      await recordDailyActivity(userId);
+    }
 
     if (!mistakeData || isIncomplete) return null;
 
@@ -1068,40 +1082,47 @@ export function listenToCraftStats(userId, callback) {
 export async function recordCraftProgress(userId, { pillar, tier = 1, xpGained = 20, redeemedMistakeId = null, wordUsed = null }) {
   try {
     const craftRef = doc(db, 'users', userId, 'profile', 'craft');
-    const snap = await getDoc(craftRef);
-    const current = snap.exists() ? snap.data() : DEFAULT_CRAFT_STATS;
-    
-    // Support nested map or legacy flat dot-key (prefer nested if it exists)
-    const existingPillar = current[pillar] || {};
-    const currentXp = existingPillar.xp !== undefined ? existingPillar.xp : (current[`${pillar}.xp`] || 0);
-    const currentSolved = existingPillar.solved !== undefined ? existingPillar.solved : (current[`${pillar}.solved`] || 0);
-    const existingTiers = existingPillar.tierCompletions || { 1: 0, 2: 0, 3: 0, 4: 0 };
+    const result = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(craftRef);
+      const current = snap.exists() ? snap.data() : DEFAULT_CRAFT_STATS;
 
-    const newXp = currentXp + xpGained;
-    const newSolved = currentSolved + 1;
-    const nextTiers = {
-      ...existingTiers,
-      [tier]: (existingTiers[tier] || 0) + 1,
-    };
-    const { level } = calcCraftLevel(newXp, nextTiers);
+      // Support nested map or legacy flat dot-key (prefer nested if it exists)
+      const existingPillar = current[pillar] || {};
+      const currentXp = existingPillar.xp !== undefined ? existingPillar.xp : (current[`${pillar}.xp`] || 0);
+      const currentSolved = existingPillar.solved !== undefined ? existingPillar.solved : (current[`${pillar}.solved`] || 0);
+      const existingTiers = existingPillar.tierCompletions || { 1: 0, 2: 0, 3: 0, 4: 0 };
 
-    const updatePayload = {
-      [pillar]: {
-        xp: newXp,
-        solved: newSolved,
-        level: level,
-        tierCompletions: nextTiers,
-      },
-      lastSessionDate: new Date().toISOString().split('T')[0],
-      weeklySessions: increment(1),
-    };
+      const newXp = currentXp + xpGained;
+      const newSolved = currentSolved + 1;
+      const nextTiers = {
+        ...existingTiers,
+        [tier]: (existingTiers[tier] || 0) + 1,
+      };
+      const { level } = calcCraftLevel(newXp, nextTiers);
 
-    if (wordUsed) {
-      updatePayload.craftedWords = arrayUnion(wordUsed.toLowerCase());
-    }
+      const updatePayload = {
+        [pillar]: {
+          xp: newXp,
+          solved: newSolved,
+          level: level,
+          tierCompletions: nextTiers,
+        },
+        lastSessionDate: new Date().toISOString().split('T')[0],
+        weeklySessions: increment(1),
+      };
+
+      if (wordUsed) {
+        updatePayload.craftedWords = arrayUnion(wordUsed.toLowerCase());
+      }
+      if (redeemedMistakeId) {
+        updatePayload.redeemedMistakeIds = arrayUnion(redeemedMistakeId);
+      }
+
+      tx.set(craftRef, updatePayload, { merge: true });
+      return { previousXp: currentXp, newXp, xpGained };
+    });
 
     if (redeemedMistakeId) {
-      updatePayload.redeemedMistakeIds = arrayUnion(redeemedMistakeId);
       try {
         const mistakeDocRef = doc(db, 'users', userId, 'mistakes', redeemedMistakeId);
         await setDoc(mistakeDocRef, { isRedeemed: true, redeemedAt: Date.now() }, { merge: true });
@@ -1110,9 +1131,8 @@ export async function recordCraftProgress(userId, { pillar, tier = 1, xpGained =
       }
     }
 
-    await setDoc(craftRef, updatePayload, { merge: true });
     await recordDailyActivity(userId);
-    return { previousXp: currentXp, newXp, xpGained };
+    return result;
   } catch (error) {
     console.error("Error recording craft progress:", error);
   }
@@ -1121,30 +1141,32 @@ export async function recordCraftProgress(userId, { pillar, tier = 1, xpGained =
 export async function deductCraftXP(userId, { pillar, xpLost = 5 }) {
   try {
     const craftRef = doc(db, 'users', userId, 'profile', 'craft');
-    const snap = await getDoc(craftRef);
-    const current = snap.exists() ? snap.data() : DEFAULT_CRAFT_STATS;
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(craftRef);
+      const current = snap.exists() ? snap.data() : DEFAULT_CRAFT_STATS;
 
-    const existingPillar = current[pillar] || {};
-    const currentXp = existingPillar.xp !== undefined ? existingPillar.xp : (current[`${pillar}.xp`] || 0);
-    const currentSolved = existingPillar.solved !== undefined ? existingPillar.solved : (current[`${pillar}.solved`] || 0);
-    const existingTiers = existingPillar.tierCompletions || { 1: 0, 2: 0, 3: 0, 4: 0 };
+      const existingPillar = current[pillar] || {};
+      const currentXp = existingPillar.xp !== undefined ? existingPillar.xp : (current[`${pillar}.xp`] || 0);
+      const currentSolved = existingPillar.solved !== undefined ? existingPillar.solved : (current[`${pillar}.solved`] || 0);
+      const existingTiers = existingPillar.tierCompletions || { 1: 0, 2: 0, 3: 0, 4: 0 };
 
-    const newXp = Math.max(0, currentXp - xpLost);
-    const actualLost = currentXp - newXp;
-    const { level } = calcCraftLevel(newXp, existingTiers);
+      const newXp = Math.max(0, currentXp - xpLost);
+      const actualLost = currentXp - newXp;
+      const { level } = calcCraftLevel(newXp, existingTiers);
 
-    const updatePayload = {
-      [pillar]: {
-        xp: newXp,
-        solved: currentSolved,
-        level: level,
-        tierCompletions: existingTiers,
-      },
-      lastSessionDate: new Date().toISOString().split('T')[0],
-    };
+      const updatePayload = {
+        [pillar]: {
+          xp: newXp,
+          solved: currentSolved,
+          level: level,
+          tierCompletions: existingTiers,
+        },
+        lastSessionDate: new Date().toISOString().split('T')[0],
+      };
 
-    await setDoc(craftRef, updatePayload, { merge: true });
-    return { previousXp: currentXp, newXp, xpLost: actualLost };
+      tx.set(craftRef, updatePayload, { merge: true });
+      return { previousXp: currentXp, newXp, xpLost: actualLost };
+    });
   } catch (error) {
     console.error("Error deducting craft XP:", error);
     return { previousXp: 0, newXp: 0, xpLost: 0 };
@@ -1288,6 +1310,11 @@ export async function getWordBankQuestions(userId, word) {
   }
 }
 
+function neutralizeFormula(val) {
+  const s = String(val ?? '');
+  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+}
+
 export async function exportQuestionBankToExcel(userId, format = 'xls') {
   if (!userId) throw new Error("User not logged in");
   const questions = await getQuestionBank(userId, 1000);
@@ -1298,21 +1325,22 @@ export async function exportQuestionBankToExcel(userId, format = 'xls') {
   const dateStr = new Date().toISOString().split('T')[0];
 
   if (format === 'csv') {
-    // RFC 4180 CSV with UTF-8 BOM
+    // RFC 4180 CSV with UTF-8 BOM and formula-injection neutralization
+    const csvCell = (val) => `"${neutralizeFormula(val).replace(/"/g, '""')}"`;
     const headers = ['Date', 'Word', 'Definition', 'Type', 'Domain', 'Question', 'Relates To', 'Memory Trigger', 'Secondary Meaning', 'Options', 'Correct Answer', 'Explanation', 'SRS Interval', 'Result'];
     const rows = questions.map(q => [
       q.createdAtIso ? q.createdAtIso.split('T')[0] : '',
-      `"${(q.word || '').replace(/"/g, '""')}"`,
-      `"${(q.definition || '').replace(/"/g, '""')}"`,
-      `"${(q.type || '').replace(/"/g, '""')}"`,
-      `"${(q.domainName || q.domain || '').replace(/"/g, '""')}"`,
-      `"${(q.question || '').replace(/"/g, '""')}"`,
-      `"${(q.relatesTo || '').replace(/"/g, '""')}"`,
-      `"${(q.memoryTrigger || '').replace(/"/g, '""')}"`,
-      `"${(q.secondaryMeaning || '').replace(/"/g, '""')}"`,
-      `"${(Array.isArray(q.options) ? q.options.join('; ') : '').replace(/"/g, '""')}"`,
-      `"${(q.correctAnswer || '').replace(/"/g, '""')}"`,
-      `"${(q.explanation || '').replace(/"/g, '""')}"`,
+      csvCell(q.word || ''),
+      csvCell(q.definition || ''),
+      csvCell(q.type || ''),
+      csvCell(q.domainName || q.domain || ''),
+      csvCell(q.question || ''),
+      csvCell(q.relatesTo || ''),
+      csvCell(q.memoryTrigger || ''),
+      csvCell(q.secondaryMeaning || ''),
+      csvCell(Array.isArray(q.options) ? q.options.join('; ') : ''),
+      csvCell(q.correctAnswer || ''),
+      csvCell(q.explanation || ''),
       q.interval || 1,
       q.result || 'unanswered'
     ]);
@@ -1331,6 +1359,7 @@ export async function exportQuestionBankToExcel(userId, format = 'xls') {
   }
 
   // Formatted HTML/XML Spreadsheet (.xls)
+  const safeCell = (s) => escapeHtml(neutralizeFormula(s));
   const rowsHtml = questions.map((q, idx) => {
     const isAlt = idx % 2 === 1 ? ' class="alt"' : '';
     const dateVal = q.createdAtIso ? q.createdAtIso.split('T')[0] : '';
@@ -1343,17 +1372,17 @@ export async function exportQuestionBankToExcel(userId, format = 'xls') {
 
     return `<tr${isAlt}>
       <td>${dateVal}</td>
-      <td style="font-weight:bold;">${escapeHtml(q.word || '')}</td>
-      <td>${escapeHtml(q.definition || '')}</td>
-      <td>${escapeHtml(q.type || '')}</td>
-      <td>${escapeHtml(q.domainName || q.domain || '')}</td>
-      <td>${escapeHtml(q.question || '')}</td>
-      <td>${escapeHtml(q.relatesTo || '—')}</td>
-      <td>${escapeHtml(q.memoryTrigger || '—')}</td>
-      <td>${escapeHtml(q.secondaryMeaning || '—')}</td>
-      <td>${escapeHtml(optsStr)}</td>
-      <td style="font-weight:600;color:#0F172A;">${escapeHtml(q.correctAnswer || '')}</td>
-      <td style="color:#475569;">${escapeHtml(q.explanation || '')}</td>
+      <td style="font-weight:bold;">${safeCell(q.word || '')}</td>
+      <td>${safeCell(q.definition || '')}</td>
+      <td>${safeCell(q.type || '')}</td>
+      <td>${safeCell(q.domainName || q.domain || '')}</td>
+      <td>${safeCell(q.question || '')}</td>
+      <td>${safeCell(q.relatesTo || '—')}</td>
+      <td>${safeCell(q.memoryTrigger || '—')}</td>
+      <td>${safeCell(q.secondaryMeaning || '—')}</td>
+      <td>${safeCell(optsStr)}</td>
+      <td style="font-weight:600;color:#0F172A;">${safeCell(q.correctAnswer || '')}</td>
+      <td style="color:#475569;">${safeCell(q.explanation || '')}</td>
       <td style="text-align:center;">${q.interval || 1}</td>
       <td>${resultBadge}</td>
     </tr>`;

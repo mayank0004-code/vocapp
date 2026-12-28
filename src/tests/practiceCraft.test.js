@@ -6,6 +6,7 @@ import {
   buildLocalDeckDrill,
   formatClauseChip,
   findDictionaryWord,
+  shuffleSpotAndFix,
 } from '../features/practice/craft';
 
 describe('Practice Craft Engine Upgrades', () => {
@@ -90,18 +91,30 @@ describe('Practice Craft Engine Upgrades', () => {
     expect(enriched.distractorSpans.length).toBe(2);
   });
 
-  it('omits opening capitalization and trailing full stop on clause-builder chips', () => {
-    expect(formatClauseChip('Although the explanation was long,', { isFirst: true })).toBe('although the explanation was long,');
+  it('omits opening capitalization and trailing punctuation on clause-builder chips', () => {
+    expect(formatClauseChip('Although the explanation was long,', { isFirst: true })).toBe('although the explanation was long');
     expect(formatClauseChip("winning everyone's immediate praise.", { isLast: true })).toBe("winning everyone's immediate praise");
     expect(formatClauseChip('her final summary', {})).toBe('her final summary');
-    expect(formatClauseChip('“Even though it rained,', { isFirst: true })).toBe('“even though it rained,');
+    expect(formatClauseChip('“Even though it rained,', { isFirst: true })).toBe('“even though it rained');
     // Preserve pronoun I / contractions and acronyms
     expect(formatClauseChip('I closed my eyes', { isFirst: true })).toBe('I closed my eyes');
-    expect(formatClauseChip("I'm ready to leave,", { isFirst: true })).toBe("I'm ready to leave,");
-    expect(formatClauseChip('NASA launched the probe,', { isFirst: true })).toBe('NASA launched the probe,');
+    expect(formatClauseChip("I'm ready to leave,", { isFirst: true })).toBe("I'm ready to leave");
+    expect(formatClauseChip('NASA launched the probe,', { isFirst: true })).toBe('NASA launched the probe');
     // Strip ! and ? at the end too
     expect(formatClauseChip('what happens next?', { isLast: true })).toBe('what happens next');
     expect(formatClauseChip('it worked brilliantly!', { isLast: true })).toBe('it worked brilliantly');
+  });
+
+  it('shuffles spot-and-fix options while preserving the correct answer text', () => {
+    const drill = {
+      type: 'spot-and-fix',
+      options: ['Wrong A', 'Right B', 'Wrong C'],
+      correctIndex: 1,
+    };
+    const shuffled = shuffleSpotAndFix(drill);
+    expect(shuffled.options).toHaveLength(3);
+    expect([...shuffled.options].sort()).toEqual(['Right B', 'Wrong A', 'Wrong C']);
+    expect(shuffled.options[shuffled.correctIndex]).toBe('Right B');
   });
 
   it('finds dictionary entries by exact word or wordFamily form', () => {

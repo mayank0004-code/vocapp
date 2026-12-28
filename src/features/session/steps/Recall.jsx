@@ -32,7 +32,7 @@ export function Recall({
   const headword = wordData?.word || '';
   const q = question || {};
   const isReverse = q?.direction === 'reverse';
-  const mask = (text, fallback) => maskTargetWord(text, headword, fallback);
+  const mask = (text, fallback) => maskTargetWord(text, headword, fallback, wordData?.wordFamily);
   const pos = wordData?.partOfSpeech || wordData?.pos || '';
   // Uses central SRS milestone calculator from services/db.js
   const currentInterval = wordData?.interval;
@@ -74,7 +74,7 @@ export function Recall({
     if (isCommitted || !isFlipped) return;
     setIsCommitted(true);
     triggerHaptic(isCorrect ? 'success' : 'error');
-    onGrade(isCorrect);
+    onGrade(isCorrect, { usedHint: showHint });
 
     if (isSwipe) {
       thrownRef.current = true;
@@ -370,7 +370,9 @@ export function Recall({
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden',
                 transform: 'rotateY(180deg)',
-                overflow: 'hidden'
+                overflowY: 'auto',
+                overscrollBehavior: 'contain',
+                WebkitOverflowScrolling: 'touch'
               }}
               className="face back"
             >

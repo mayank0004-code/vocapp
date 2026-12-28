@@ -5,17 +5,29 @@ const { INPUT_LIMITS } = require('./constants');
 
 const LOOKUP_KEY_RE = /^[a-z][a-z'-]{0,38}[a-z]$/;
 
+const NON_OUR_VARIANTS = new Set([
+  'four', 'your', 'hour', 'tour', 'pour', 'sour', 'flour', 'scour', 'dour',
+  'devour', 'detour', 'contour', 'velour', 'amour', 'paramour'
+]);
+const UK_DOUBLE_L_STEMS = new Set([
+  'travel', 'cancel', 'label', 'model', 'level', 'signal', 'tunnel', 'funnel',
+  'channel', 'marshal', 'marvel', 'quarrel', 'counsel', 'jewel', 'fuel', 'duel',
+  'dial', 'equal', 'pedal', 'total', 'rival', 'shovel', 'grovel', 'swivel',
+  'snivel', 'libel', 'panel', 'enamel', 'bevel', 'cavil', 'chisel', 'drivel',
+  'imperil', 'pencil', 'pummel', 'revel', 'stencil', 'towel', 'yodel'
+]);
+
 function normalizeSpellingVariant(text = '') {
   return String(text || '')
     .toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/manoeuvre/g, 'maneuver')
     .replace(/manoeuvr/g, 'maneuver')
-    .replace(/([a-z]{2,})our\b/g, '$1or')
+    .replace(/\b([a-z]{2,}our)\b/g, (m) => (NON_OUR_VARIANTS.has(m) ? m : m.replace(/our$/, 'or')))
     .replace(/([a-z]{2,})is(e|ed|es|ing|ation)\b/g, '$1iz$2')
     .replace(/([a-z]{2,})ys(e|ed|es|ing)\b/g, '$1yz$2')
     .replace(/([a-z]{2,})(t|b|v)re\b/g, '$1$2er')
-    .replace(/([a-z]{2,})ll(ed|ing|er)\b/g, '$1l$2');
+    .replace(/\b([a-z]{2,}l)l(ed|ing|er)\b/g, (m, stem, suffix) => (UK_DOUBLE_L_STEMS.has(stem) ? `${stem}${suffix}` : m));
 }
 
 function normalizeComparableSentence(str = '') {

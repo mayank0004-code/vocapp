@@ -160,6 +160,32 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
         >
           Practice
         </Button>
+        <button
+          type="button"
+          className="press"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove(item);
+          }}
+          aria-label={`Remove ${item.word} from saved for later`}
+          style={{
+            width: '32px',
+            height: '32px',
+            borderRadius: '16px',
+            background: 'transparent',
+            border: '1px solid var(--line)',
+            color: 'var(--mute)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            flex: 'none'
+          }}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
       </m.div>
     </div>
   );

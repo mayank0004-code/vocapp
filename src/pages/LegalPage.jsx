@@ -130,7 +130,7 @@ export function LegalPage({
               </li>
               <li>
                 <strong>Delete account:</strong> In <strong>Settings → Privacy &amp; Data</strong>, you can permanently
-                delete your account after confirming your Google sign-in and typing <code>DELETE</code>. This removes your
+                delete your account after confirming your Google sign-in and typing <code>DELETE</code>. This removes your{' '}
                 <code>users/{'{uid}'}</code> data and Firebase Auth account, and anonymizes any quality reports you submitted
                 (clearing your reporter ID and optional note). Global zero-PII language caches are unaffected.
               </li>

@@ -320,6 +320,7 @@ export function TodayScreen({
           {/* Right Column: Word Stories & Quick Capture */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <Stories
+              userId={currentUser?.uid || ''}
               dueWords={dueWords}
               savedWords={savedWords}
               vaultSlips={openMistakes}
@@ -338,6 +339,7 @@ export function TodayScreen({
         <div style={{ maxWidth: 'var(--content-max)', margin: '0 auto' }}>
           {/* 1. Instagram Stories Word Rings */}
           <Stories
+            userId={currentUser?.uid || ''}
             dueWords={dueWords}
             savedWords={savedWords}
             vaultSlips={openMistakes}

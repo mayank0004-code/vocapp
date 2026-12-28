@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import Sheet from '../../ui/Sheet';
 import Button from '../../ui/Button';
 import ReportIssueButton from '../../ui/ReportIssueButton';
@@ -37,6 +37,7 @@ export function Capture({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [wordData, setWordData] = useState(null);
   const [speaking, setSpeaking] = useState(false);
+  const lookupSeqRef = useRef(0);
 
   const isWordKnown = async (w) => {
     if (!w) return false;
@@ -63,6 +64,7 @@ export function Capture({
   // Same flow as the classic Today page lookup.
   const handleLookup = async (bypassRelatedCheck = false) => {
     if (!inputWord.trim() || loading || !currentUser?.uid) return;
+    const seq = ++lookupSeqRef.current;
     setLoading(true);
     setWordData(null);
     setSearchMsg(null);
@@ -73,6 +75,7 @@ export function Capture({
       const existingPool = [...allWords, ...savedWords];
       // Fast duplicate check (instant when data is loaded, falls back to server if not)
       const exists = await isWordKnown(typed);
+      if (seq !== lookupSeqRef.current) return;
       if (exists) {
         setRelatedMatch(null);
         triggerHaptic('error');
@@ -93,6 +96,7 @@ export function Capture({
       setSheetOpen(true);
       const ctx = contextInput.trim();
       const data = await fetchWordBreakdown(typed, ctx);
+      if (seq !== lookupSeqRef.current) return;
       if (!data?.isValid) {
         setSheetOpen(false);
         setSearchMsg({ type: 'error', text: `"${typed}" doesn't seem to be a valid English word.` });
@@ -100,6 +104,7 @@ export function Capture({
       }
       if (data.word.toLowerCase() !== typed.toLowerCase()) {
         const correctedExists = await isWordKnown(data.word);
+        if (seq !== lookupSeqRef.current) return;
         if (correctedExists) {
           setSheetOpen(false);
           setSearchMsg({ type: 'error', text: `Corrected to "${data.word}", which is already in your words.` });
@@ -117,8 +122,10 @@ export function Capture({
       const enriched = ctx ? { ...data, contextSentence: ctx } : data;
       setWordData(enriched);
 
-      // Prefetch personalized, level- & dictionary-aware practice hints in the background
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      // Only prefetch practice hints if fetchWordBreakdown didn't already include all 3 slots
+      const ph = enriched.practiceHints || {};
+      const hasAllHints = Boolean(ph.factual?.trim() && ph.personal?.trim() && ph.question?.trim());
+      if (!hasAllHints && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
         const resolveLevel = settings?.englishLevel
           ? Promise.resolve(settings.englishLevel)
           : getUserEnglishLevel(currentUser.uid).then(cfg => cfg?.level || 1).catch(() => 1);
@@ -133,14 +140,18 @@ export function Capture({
         }).catch(() => {});
       }
     } catch {
+      if (seq !== lookupSeqRef.current) return;
       setSheetOpen(false);
       setSearchMsg({ type: 'error', text: 'Failed to look up word. Please try again.' });
     } finally {
-      setLoading(false);
+      if (seq === lookupSeqRef.current) setLoading(false);
     }
   };
 
   const resetCapture = () => {
+    // Invalidate any in-flight lookup so it cannot repopulate a closed sheet.
+    lookupSeqRef.current++;
+    setLoading(false);
     // wordData is left in place so the sheet keeps its content while it
     // animates out; the next lookup clears it.
     setSheetOpen(false);
@@ -460,28 +471,52 @@ export function Capture({
                 {wordData.word}
               </h2>
 
-              <button
-                type="button"
-                className={`speak press ${speaking ? 'on' : ''}`}
-                onClick={() => handleSpeak(wordData.word)}
-                aria-label={`Pronounce ${wordData.word}`}
-                style={{
-                  width: '44px',
-                  height: '44px',
-                  borderRadius: '22px',
-                  background: 'var(--card2)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '2.5px',
-                  flex: 'none'
-                }}
-              >
-                <i style={{ width: '3px', height: '6px', borderRadius: '2px', background: 'var(--acc2)' }} />
-                <i style={{ width: '3px', height: '12px', borderRadius: '2px', background: 'var(--acc2)' }} />
-                <i style={{ width: '3px', height: '16px', borderRadius: '2px', background: 'var(--acc2)' }} />
-                <i style={{ width: '3px', height: '8px', borderRadius: '2px', background: 'var(--acc2)' }} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 'none' }}>
+                <button
+                  type="button"
+                  className={`speak press ${speaking ? 'on' : ''}`}
+                  onClick={() => handleSpeak(wordData.word)}
+                  aria-label={`Pronounce ${wordData.word}`}
+                  style={{
+                    width: '44px',
+                    height: '44px',
+                    borderRadius: '22px',
+                    background: 'var(--card2)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '2.5px',
+                    flex: 'none'
+                  }}
+                >
+                  <i style={{ width: '3px', height: '6px', borderRadius: '2px', background: 'var(--acc2)' }} />
+                  <i style={{ width: '3px', height: '12px', borderRadius: '2px', background: 'var(--acc2)' }} />
+                  <i style={{ width: '3px', height: '16px', borderRadius: '2px', background: 'var(--acc2)' }} />
+                  <i style={{ width: '3px', height: '8px', borderRadius: '2px', background: 'var(--acc2)' }} />
+                </button>
+                <button
+                  type="button"
+                  className="press"
+                  onClick={() => setSheetOpen(false)}
+                  aria-label="Close word breakdown"
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    borderRadius: '18px',
+                    background: 'var(--card2)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: 'var(--fg2)',
+                    cursor: 'pointer',
+                    flex: 'none'
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                    <path d="M18 6 6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
             </div>
 
             {/* In your context (shown first, as in classic) */}

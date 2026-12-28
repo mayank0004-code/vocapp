@@ -193,4 +193,29 @@ test('validateCraftExercise mirrors craft.js parity and blocks fallbacks', () =>
     explanation: 'Clear contrast.'
   }, 'flow', 2, 'resilient');
   assert.equal(swap.ok, true);
+
+  // tap-to-punctuate rejects marks not present in allowedMarks
+  const badPunct = validateCraftExercise({
+    type: 'tap-to-punctuate',
+    segments: ['The plan looked resilient', 'however it failed.'],
+    correctMarks: [':'],
+    allowedMarks: ['none', ',', ';', '—'],
+    targetSentence: 'The plan looked resilient: however it failed.',
+    explanation: 'Colon.'
+  }, 'punctuation', 1, 'resilient');
+  assert.equal(badPunct.ok, false);
+  assert.equal(badPunct.reason, 'mark_not_allowed');
+
+  // meaningInSentence is sanitized and preserved when provided
+  const withMeaning = validateCraftExercise({
+    type: 'tap-to-punctuate',
+    segments: ['The plan looked resilient', 'yet it still needed revision.'],
+    correctMarks: [','],
+    allowedMarks: ['none', ',', ';', '—'],
+    targetSentence: 'The plan looked resilient, yet it still needed revision.',
+    meaningInSentence: 'Here, "resilient" means able to withstand setbacks.',
+    explanation: 'Comma before coordinating conjunction.'
+  }, 'punctuation', 1, 'resilient');
+  assert.equal(withMeaning.ok, true);
+  assert.equal(withMeaning.payload.meaningInSentence, 'Here, "resilient" means able to withstand setbacks.');
 });

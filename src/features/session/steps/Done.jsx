@@ -23,15 +23,20 @@ export function Done({
   const correctCount = recalls.filter(r => r.ok).length;
   const misses = recalls.filter(r => !r.ok);
   const accuracy = testedCount > 0 ? Math.round((correctCount / testedCount) * 100) : null;
-  const wordAdded = results.some(r => r.kind === 'write');
-  const isWordOnly = wordAdded && testedCount === 0;
+  const wordAdded = results.some(r => r.kind === 'write' && r.ok !== false);
+  const wordSaveFailed = results.some(r => r.kind === 'write' && r.ok === false);
+  const isWordOnly = (wordAdded || wordSaveFailed) && testedCount === 0;
   // Celebrate only when something actually happened (not on "All caught up")
   const shouldCelebrate = testedCount > 0 || wordAdded;
 
-  // Canvas Confetti Burst
+  // Canvas Confetti Burst (respects prefers-reduced-motion)
   useEffect(() => {
     if (!shouldCelebrate) return;
     triggerHaptic('success');
+
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -184,7 +189,13 @@ export function Done({
             }}
             className="rise"
           >
-            {isWordOnly ? `${targetWord} added` : testedCount > 0 ? 'Session complete' : 'All caught up'}
+            {wordSaveFailed && testedCount === 0
+              ? `Couldn't save ${targetWord}`
+              : isWordOnly
+              ? `${targetWord} added`
+              : testedCount > 0
+              ? 'Session complete'
+              : 'All caught up'}
           </h2>
           <span
             style={{
@@ -195,7 +206,9 @@ export function Done({
             }}
             className="rise"
           >
-            {testedCount > 0
+            {wordSaveFailed
+              ? `Your sentences for "${targetWord}" couldn’t be saved. Check your connection and try again.`
+              : testedCount > 0
               ? `${correctCount} of ${testedCount} recalled (${accuracy}%)`
               : wordAdded
               ? '3 practice sentences recorded'

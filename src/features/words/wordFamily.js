@@ -30,10 +30,36 @@ const SUFFIX_RULES = [
   ['ied', 'y', 4],
   ['ies', 'y', 4],
   ['ness', '', 4],
-  ['ment', '', 4],
+  ['ment', '', 5],
   ['ity', '', 4],
-  ['ly', '', 4],
+  ['ly', '', 5],
 ];
+
+// High-frequency pairs where suffix stripping collides on distinct meanings
+const DISTINCT_MEANING_PAIRS = new Set([
+  'apart|apartment',
+  'bare|barely',
+  'depart|department',
+  'fair|fairly',
+  'fine|finely',
+  'hard|hardly',
+  'just|justly',
+  'late|lately',
+  'like|likely',
+  'most|mostly',
+  'near|nearly',
+  'real|really',
+  'scarce|scarcely',
+  'short|shortly',
+  'state|statement',
+  'treat|treatment',
+]);
+
+function isDistinctMeaningPair(a, b) {
+  if (!a || !b) return false;
+  const pair = a < b ? `${a}|${b}` : `${b}|${a}`;
+  return DISTINCT_MEANING_PAIRS.has(pair);
+}
 
 function normalizeWord(word) {
   return String(word || '').trim().toLowerCase();
@@ -128,7 +154,7 @@ export function findRelatedWord(input, existingWords = [], aiWordFamily = []) {
   const inputCandidates = baseCandidates(key);
   for (const entry of existingWords) {
     const k = entryKey(entry);
-    if (!k || isNegatedPair(key, k)) continue;
+    if (!k || isNegatedPair(key, k) || isDistinctMeaningPair(key, k)) continue;
     const entryCandidates = baseCandidates(k);
     for (const c of inputCandidates) {
       if (entryCandidates.has(c)) {

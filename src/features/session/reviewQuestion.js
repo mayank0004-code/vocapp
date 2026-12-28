@@ -53,15 +53,34 @@ export function buildLocalQuestion(wordObj, forcedDirection = null) {
   };
 }
 
-// Ensures the target word or its stem never leaks on the card front.
-export function maskTargetWord(text, word, fallback = '') {
+// Ensures the target word, its inflections, or word-family forms never leak on the card front.
+// Avoids slicing short words (which caused "bare" to mask "barrier" or "care" to mask "career").
+export function maskTargetWord(text, word, fallback = '', wordFamily = []) {
   if (!text) return fallback;
   if (!word) return text;
-  const clean = word.toLowerCase().trim();
-  const stem = clean.length > 4 ? clean.slice(0, -1) : clean;
-  const esc = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regex = new RegExp(`\\b${esc}\\w*\\b`, 'gi');
-  return text.replace(regex, '[the word]');
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const terms = new Set([word.toLowerCase().trim()]);
+  if (Array.isArray(wordFamily)) {
+    for (const f of wordFamily) {
+      if (typeof f === 'string' && f.trim().length >= 2) {
+        terms.add(f.toLowerCase().trim());
+      }
+    }
+  }
+  const patterns = [];
+  for (const term of terms) {
+    if (!term) continue;
+    // Exact word + common inflectional endings only (no aggressive stem slicing on short words)
+    patterns.push(`\\b${esc(term)}(?:s|es|ed|ing|er|ers|est|ly|ness|ment|ion|ions)?\\b`);
+    if (term.length > 5 && term.endsWith('e')) {
+      patterns.push(`\\b${esc(term.slice(0, -1))}(?:ing|ed|es|er|ers|ion|ions)\\b`);
+    }
+    if (term.length > 3 && /[^aeiou]y$/i.test(term)) {
+      patterns.push(`\\b${esc(term.slice(0, -1))}(?:ies|ied|ying|ier|iest|ily|iness)\\b`);
+    }
+  }
+  if (patterns.length === 0) return text;
+  return text.replace(new RegExp(patterns.join('|'), 'gi'), '[the word]');
 }
 
 // Same countdown wording as the classic "All Caught Up" screen.

@@ -73,7 +73,7 @@ export function getTierUnlockStatus(pillarData = {}, vault = []) {
       reason: `Complete ${needSpot} more Spot & Fix ${needSpot === 1 ? 'drill' : 'drills'} to unlock Polish`,
     },
     3: {
-      unlocked: (completions[2] || 0) >= 3 || (vault && vault.length > 0) || totalPillarSolved >= 6,
+      unlocked: (completions[2] || 0) >= 3 || (Array.isArray(vault) && vault.some(isRehabilitableMistake)) || totalPillarSolved >= 6,
       reason: `Complete ${needPolish} more Polish ${needPolish === 1 ? 'drill' : 'drills'} to unlock Vault Rehab`,
     },
     4: {
@@ -120,16 +120,19 @@ export function shuffleArray(arr) {
 }
 
 /**
- * Strip sentence-start capitalization (first chunk) and trailing terminal
- * punctuation (last chunk) from clause-builder tiles so players can't spot
- * the opening or closing phrase by casing or period alone.
+ * Strip sentence-start capitalization (first chunk) and trailing clause/sentence
+ * punctuation from clause-builder tiles so players can't spot the opening or
+ * closing phrase by casing, commas, or period alone.
  * Preserves "I" / contractions ("I'm") and ALL-CAPS acronyms.
  */
 export function formatClauseChip(text, { isFirst = false, isLast = false } = {}) {
   let out = String(text || '').trim();
   if (!out) return out;
+  // Strip trailing comma/semicolon too so opening adverbial phrases don't telegraph position
   if (isLast) {
     out = out.replace(/[.!?]+$/, '').trim();
+  } else {
+    out = out.replace(/[,;]+$/, '').trim();
   }
   if (isFirst) {
     const m = out.match(/^([\u201C\u2018"'([]*)([A-Z])(.*)$/s);
@@ -144,6 +147,21 @@ export function formatClauseChip(text, { isFirst = false, isLast = false } = {})
     }
   }
   return out;
+}
+
+/**
+ * Shuffle spot-and-fix options while remapping correctIndex so Option B never dominates.
+ */
+export function shuffleSpotAndFix(ex) {
+  if (!ex || ex.type !== 'spot-and-fix' || !Array.isArray(ex.options) || ex.options.length < 2) return ex;
+  const correctIdx = Number(ex.correctIndex);
+  const tagged = ex.options.map((text, idx) => ({ text, isCorrect: idx === correctIdx }));
+  const shuffled = shuffleArray(tagged);
+  return {
+    ...ex,
+    options: shuffled.map((item) => item.text),
+    correctIndex: Math.max(0, shuffled.findIndex((item) => item.isCorrect)),
+  };
 }
 
 /**
@@ -217,17 +235,29 @@ export function matchesModelAnswer(userInput, exercise) {
   return candidates.includes(sub);
 }
 
+const NON_OUR_VARIANTS = new Set([
+  'four', 'your', 'hour', 'tour', 'pour', 'sour', 'flour', 'scour', 'dour',
+  'devour', 'detour', 'contour', 'velour', 'amour', 'paramour'
+]);
+const UK_DOUBLE_L_STEMS = new Set([
+  'travel', 'cancel', 'label', 'model', 'level', 'signal', 'tunnel', 'funnel',
+  'channel', 'marshal', 'marvel', 'quarrel', 'counsel', 'jewel', 'fuel', 'duel',
+  'dial', 'equal', 'pedal', 'total', 'rival', 'shovel', 'grovel', 'swivel',
+  'snivel', 'libel', 'panel', 'enamel', 'bevel', 'cavil', 'chisel', 'drivel',
+  'imperil', 'pencil', 'pummel', 'revel', 'stencil', 'towel', 'yodel'
+]);
+
 function normalizeVariantSpelling(text = '') {
   return String(text || '')
     .toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/manoeuvre/g, 'maneuver')
     .replace(/manoeuvr/g, 'maneuver')
-    .replace(/([a-z]{2,})our\b/g, '$1or')
+    .replace(/\b([a-z]{2,}our)\b/g, (m) => (NON_OUR_VARIANTS.has(m) ? m : m.replace(/our$/, 'or')))
     .replace(/([a-z]{2,})is(e|ed|es|ing|ation)\b/g, '$1iz$2')
     .replace(/([a-z]{2,})ys(e|ed|es|ing)\b/g, '$1yz$2')
     .replace(/([a-z]{2,})(t|b|v)re\b/g, '$1$2er')
-    .replace(/([a-z]{2,})ll(ed|ing|er)\b/g, '$1l$2');
+    .replace(/\b([a-z]{2,}l)l(ed|ing|er)\b/g, (m, stem, suffix) => (UK_DOUBLE_L_STEMS.has(stem) ? `${stem}${suffix}` : m));
 }
 
 function matchesWordToken(targetWord, text) {
@@ -777,7 +807,7 @@ export function buildLocalDeckDrill(pillar, tier, wordObj, level = 1) {
         }
         const noMark = `${m[1].trim()} ${m[3].trim()}`;
         const wrongMark = mark === ',' ? ';' : ',';
-        return {
+        return shuffleSpotAndFix({
           type: 'spot-and-fix',
           pillar: 'punctuation',
           tier: t,
@@ -792,7 +822,7 @@ export function buildLocalDeckDrill(pillar, tier, wordObj, level = 1) {
           ],
           correctIndex: 1,
           explanation: `Placing "${mark}" gives the reader a clear breath mark instead of running the thoughts together.`,
-        };
+        });
       }
     }
 

@@ -278,7 +278,7 @@ export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = f
         {traps.length > 0 && (
           <div style={{ padding: '16px', borderRadius: '18px', background: 'var(--card)' }}>
             <span style={{ fontSize: '12px', color: 'var(--mute)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              Common trap
+              {traps.length === 1 ? 'Common trap' : 'Common traps'}
             </span>
             {traps.map((t, i) => (
               <p key={i} style={{ fontSize: '15px', lineHeight: 1.5, margin: '6px 0 0', color: 'var(--fg2)' }}>

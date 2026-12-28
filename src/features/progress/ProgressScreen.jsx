@@ -358,8 +358,8 @@ export function ProgressScreen({ isActive = true, onSwitchTab = () => {} }) {
               <span style={{ color: 'var(--fg)' }}>{PILLAR_UI[key].name}</span>
               <span>{c} · {slipPct(c)}%</span>
             </div>
-            <span className={`bar ${key === topTag ? 'org' : ''}`} style={{ width: '100%' }}>
-              <i style={{ width: xpBarFilled && totalSlips > 0 ? `${(c / maxSlips) * 100}%` : '0%', transition: 'width 0.85s cubic-bezier(0.32, 0.72, 0, 1)' }} />
+            <span className="bar" style={{ width: '100%' }}>
+              <i style={{ width: xpBarFilled && totalSlips > 0 ? `${(c / maxSlips) * 100}%` : '0%', background: PILLAR_UI[key].color, transition: 'width 0.85s cubic-bezier(0.32, 0.72, 0, 1)' }} />
             </span>
           </button>
         ))}

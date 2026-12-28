@@ -436,6 +436,11 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
       return { ok: false, reason: 'target_word_missing' };
     }
     const allowedMarks = cleanStringArray(parsed.allowedMarks || ['none', ',', ';', '—'], 5, 10);
+    const effectiveAllowed = allowedMarks.length >= 2 ? allowedMarks : ['none', ',', ';', '—'];
+    const allowedSet = new Set(effectiveAllowed);
+    if (correctMarks.some((mk) => !allowedSet.has(mk))) {
+      return { ok: false, reason: 'mark_not_allowed' };
+    }
     return {
       ok: true,
       type,
@@ -448,7 +453,7 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         instruction: sanitizeTextInput(parsed.instruction || 'Tap each pause slot to place the right punctuation mark.', 180),
         segments,
         correctMarks,
-        allowedMarks: allowedMarks.length >= 2 ? allowedMarks : ['none', ',', ';', '—'],
+        allowedMarks: effectiveAllowed,
         targetSentence,
         explanation: sanitizeTextInput(parsed.explanation, 360),
         ...meaningField

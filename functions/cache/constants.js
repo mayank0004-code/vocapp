@@ -8,7 +8,7 @@ const SCHEMA_VERSIONS = {
   flashcard: 1,
   cloze: 1,
   practiceHints: 1,
-  exercise: 1
+  exercise: 2
 };
 
 const POOL_CAPS = {
@@ -82,8 +82,8 @@ const ALLOWED_REPORT_REASONS = new Set([
 ]);
 
 const FLAG_THRESHOLDS = {
-  flagged: 2,
-  quarantined: 3
+  flagged: 3,
+  quarantined: 5
 };
 
 const HIT_FLUSH = {

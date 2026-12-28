@@ -45,6 +45,7 @@ export function SessionOverlay({
   const [question, setQuestion] = useState(null);
   const [writeDone, setWriteDone] = useState(0);
   const [writeFinished, setWriteFinished] = useState(false);
+  const [inWeakRetry, setInWeakRetry] = useState(false);
   const bankIdRef = useRef(null);
   const [userLevel, setUserLevel] = useState(settings?.englishLevel || null);
   const userLevelRef = useRef(settings?.englishLevel || 1);
@@ -171,7 +172,7 @@ export function SessionOverlay({
   }, [steps, stepIdx, currentStep.kind, writeDone]);
 
   // Grading persists in the background, exactly like the classic Review page.
-  const handleRecallGrade = (isCorrect) => {
+  const handleRecallGrade = (isCorrect, meta = {}) => {
     const wordItem = currentRecallWord;
     if (!wordItem) return;
     setResults(prev => [...prev, {
@@ -184,8 +185,8 @@ export function SessionOverlay({
     }]);
 
     const uid = currentUser?.uid;
-    if (!uid || !wordItem.id) return;
-    updateWordSRS(uid, wordItem.id, isCorrect, wordItem.interval).catch(err => {
+    if (!uid || !wordItem.id || inWeakRetry) return;
+    updateWordSRS(uid, wordItem.id, isCorrect, wordItem.interval, { usedHint: Boolean(meta?.usedHint) }).catch(err => {
       console.warn('Background updateWordSRS deferred:', err);
     });
     recordReviewResult(uid, isCorrect, userLevelRef.current).catch(err => {
@@ -203,6 +204,7 @@ export function SessionOverlay({
   const handleRecallNext = () => setStepIdx(prev => prev + 1);
 
   const handleWriteComplete = async (sentences) => {
+    let savedOk = true;
     if (currentUser?.uid && targetWordData?.word) {
       const wordToSave = { ...targetWordData, ...sentences };
       DERIVED_FIELDS.forEach(k => delete wordToSave[k]);
@@ -210,10 +212,11 @@ export function SessionOverlay({
         await saveLearnedWord(currentUser.uid, wordToSave);
         recordTodayProgress(currentUser.uid, 'word');
       } catch (err) {
+        savedOk = false;
         console.error('Failed to save learned word', err);
       }
     }
-    setResults(prev => [...prev, { kind: 'write', word: targetWord, ok: true }]);
+    setResults(prev => [...prev, { kind: 'write', word: targetWord, ok: savedOk }]);
     setWriteDone(0);
     setStepIdx(prev => prev + 1);
   };
@@ -223,6 +226,7 @@ export function SessionOverlay({
     const pool = allWords.length > 0 ? allWords : queue;
     const weak = pool.filter(w => missedIds.has(w.id) || missedIds.has(w.word));
     if (weak.length === 0) return;
+    setInWeakRetry(true);
     setWriteFinished(true);
     setWriteDone(0);
     setQueue(shuffleArray(weak));

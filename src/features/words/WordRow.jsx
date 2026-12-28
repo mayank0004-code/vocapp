@@ -24,6 +24,12 @@ export function WordRow({
     <m.div
       whileTap={{ scale: 0.985, backgroundColor: 'rgba(255, 255, 255, 0.04)' }}
       onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onClick?.(e);
+        }
+      }}
       role="button"
       tabIndex={0}
       style={{

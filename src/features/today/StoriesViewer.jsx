@@ -120,6 +120,7 @@ function ViewerBody({ stories, initialIndex, onClose, onAction }) {
         WebkitUserSelect: 'none'
       }}
       role="dialog"
+      aria-modal="true"
       aria-label="Stories"
     >
       <m.div
@@ -225,30 +226,65 @@ function ViewerBody({ stories, initialIndex, onClose, onAction }) {
               )}
             </div>
           </div>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onCloseRef.current();
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            className="press"
-            style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '18px',
-              background: 'rgba(255, 255, 255, 0.15)',
-              display: 'grid',
-              placeItems: 'center',
-              color: '#FFFFFF',
-              cursor: 'pointer',
-              flex: 'none'
-            }}
-            aria-label="Close story"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 'none' }}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsPaused((p) => !p);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="press"
+              style={{
+                width: '36px',
+                height: '36px',
+                borderRadius: '18px',
+                background: 'rgba(255, 255, 255, 0.15)',
+                display: 'grid',
+                placeItems: 'center',
+                color: '#FFFFFF',
+                cursor: 'pointer',
+                flex: 'none'
+              }}
+              aria-label={isPaused ? 'Resume story' : 'Pause story'}
+              aria-pressed={isPaused}
+            >
+              {isPaused ? (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <polygon points="6 4 20 12 6 20 6 4" />
+                </svg>
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6" y="4" width="4" height="16" rx="1" />
+                  <rect x="14" y="4" width="4" height="16" rx="1" />
+                </svg>
+              )}
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onCloseRef.current();
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="press"
+              style={{
+                width: '36px',
+                height: '36px',
+                borderRadius: '18px',
+                background: 'rgba(255, 255, 255, 0.15)',
+                display: 'grid',
+                placeItems: 'center',
+                color: '#FFFFFF',
+                cursor: 'pointer',
+                flex: 'none'
+              }}
+              aria-label="Close story"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {/* Story Body Content */}

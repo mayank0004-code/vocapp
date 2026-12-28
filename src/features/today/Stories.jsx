@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import StoriesViewer from './StoriesViewer';
 import { formatWhen, expiryPhrase } from './when';
 import { safeStr } from '../words/wordFormat';
 import { isRehabilitableMistake } from '../practice/craft';
 
+const seenKeyFor = (userId) => (userId ? `vocapp.seenStories.${userId}` : 'vocapp.seenStories');
+const readSeenSet = (key) => {
+  try {
+    const stored = localStorage.getItem(key);
+    return stored ? new Set(JSON.parse(stored)) : new Set();
+  } catch {
+    return new Set();
+  }
+};
+
 export function Stories({
+  userId = '',
   dueWords = [],
   savedWords = [],
   vaultSlips = [],
@@ -12,25 +23,24 @@ export function Stories({
   activationKey = 0,
   onStoryAction = () => {}
 }) {
-  const [seenSet, setSeenSet] = useState(() => {
-    try {
-      const stored = localStorage.getItem('vocapp.seenStories');
-      return stored ? new Set(JSON.parse(stored)) : new Set();
-    } catch {
-      return new Set();
-    }
-  });
+  const storageKey = seenKeyFor(userId);
+  const [seenSet, setSeenSet] = useState(() => readSeenSet(storageKey));
+
+  useEffect(() => {
+    setSeenSet(readSeenSet(storageKey));
+  }, [storageKey]);
 
   const [activeStoryIdx, setActiveStoryIdx] = useState(null);
 
-  // Mark story seen in localStorage
+  // Mark story seen in localStorage (scoped per user, capped at 100 entries)
   const markSeen = (id) => {
     setSeenSet((prev) => {
       const next = new Set(prev).add(id);
+      const trimmed = [...next].slice(-100);
       try {
-        localStorage.setItem('vocapp.seenStories', JSON.stringify([...next]));
+        localStorage.setItem(storageKey, JSON.stringify(trimmed));
       } catch { /* storage unavailable */ }
-      return next;
+      return new Set(trimmed);
     });
   };
 

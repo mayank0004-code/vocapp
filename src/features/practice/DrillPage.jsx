@@ -39,18 +39,28 @@ import {
   buildLocalDeckDrill,
   formatClauseChip,
   findDictionaryWord,
+  shuffleSpotAndFix,
 } from './craft';
 
 const TIER_TABS = ['T1: Spot', 'T2: Polish', 'T3: Rehab', 'T4: Craft'];
 const TIER_EYEBROWS = ['Tier 1 · Ear training', 'Tier 2 · Spot & polish', 'Tier 3 · Mistake Vault rehab', 'Tier 4 · Original craft'];
 const TIER1_PROMPTS = {
-  grammar: 'Which version keeps tense and agreement in sync?',
+  grammar: 'Which version sounds most natural and grammatically right?',
   flow: 'Which version flows most naturally?',
   context: 'Which version places the word in its natural context?',
   punctuation: 'Which version punctuates the pauses most naturally?',
 };
 const ROUND_SIZE = 5;
-const RECENT_DRILL_WORDS = [];
+const RECENT_DRILL_WORDS_BY_UID = new Map();
+const getRecentDrillWords = (userId) => {
+  const key = userId || 'anon';
+  let list = RECENT_DRILL_WORDS_BY_UID.get(key);
+  if (!list) {
+    list = [];
+    RECENT_DRILL_WORDS_BY_UID.set(key, list);
+  }
+  return list;
+};
 
 const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const AI_SOFT_TIMEOUT_MS = 4500;
@@ -58,7 +68,8 @@ const AI_SOFT_TIMEOUT_MS = 4500;
 /* ── Visual Breath Meter / Cadence Wave ── */
 function BreathMeter({ sentence }) {
   if (!sentence) return null;
-  const segments = sentence.split(/([,;.—\n])/g).filter(s => s.trim().length > 0);
+  const segments = sentence.split(/([,;.!?\u2014\n])/g).filter(s => s.trim().length > 0);
+  const pauseMarks = new Set([',', ';', '.', '!', '?', '—']);
   return (
     <div
       style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '4px 0', overflowX: 'auto' }}
@@ -69,7 +80,7 @@ function BreathMeter({ sentence }) {
         Rhythm
       </span>
       {segments.map((seg, i) => {
-        const isPause = [',', ';', '.', '—', '-'].includes(seg.trim());
+        const isPause = pauseMarks.has(seg.trim());
         if (isPause) {
           return (
             <span
@@ -106,12 +117,14 @@ function BreathMeter({ sentence }) {
   );
 }
 
-/** Render text highlighting any clickable decoy spans for T2 spot-and-swap. */
+/** Render text highlighting ALL matching clickable decoy spans for T2 spot-and-swap. */
 function renderClickableText(text, spans = [], onDecoyClick, disabled) {
   if (!text || !Array.isArray(spans) || spans.length === 0) return text;
-  const active = spans.find(sp => sp && new RegExp(`\\b${sp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text));
-  if (!active) return text;
-  const rx = new RegExp(`(\\b${active.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b)`, 'i');
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matching = spans.filter((sp) => sp && new RegExp(`\\b${esc(sp)}\\b`, 'i').test(text));
+  if (matching.length === 0) return text;
+  const sorted = [...new Set(matching)].sort((a, b) => b.length - a.length);
+  const rx = new RegExp(`(${sorted.map((sp) => `\\b${esc(sp)}\\b`).join('|')})`, 'gi');
   const parts = text.split(rx);
   return parts.map((part, i) => {
     if (i % 2 === 1) {
@@ -200,6 +213,9 @@ export function DrillPage({
   const [selectedTier, setSelectedTier] = useState([1, 2, 3, 4].includes(Number(initialTier)) ? Number(initialTier) : 1);
   const targetMistakeRef = useRef(mistake || null);
   const hasRecordedSlipForSessionRef = useRef(false);
+  const usedModelAnswerRef = useRef(false);
+  const hasPenalizedExerciseRef = useRef(false);
+  const seenExerciseKeysRef = useRef(new Set());
   const loadSeqRef = useRef(0);
   const prefetchRef = useRef(null); // { tier, pillar, promise }
 
@@ -381,9 +397,10 @@ export function DrillPage({
         wordsPool?.find(w => w.word?.toLowerCase() === vaultMistake.word.toLowerCase()) ||
         { word: vaultMistake.word, definition: '' };
     } else if (wordsPool && wordsPool.length > 0) {
-      let candidateWords = wordsPool.filter(w => !RECENT_DRILL_WORDS.includes(w.word));
+      const recentWords = getRecentDrillWords(uid);
+      let candidateWords = wordsPool.filter(w => !recentWords.includes(w.word));
       if (candidateWords.length === 0) {
-        RECENT_DRILL_WORDS.length = 0;
+        recentWords.length = 0;
         candidateWords = wordsPool;
       }
       const vaultCandidateWords = candidateWords.filter(w =>
@@ -399,8 +416,8 @@ export function DrillPage({
         chosenWordObj = candidateWords[Math.floor(Math.random() * candidateWords.length)];
       }
 
-      RECENT_DRILL_WORDS.push(chosenWordObj.word);
-      if (RECENT_DRILL_WORDS.length > 10) RECENT_DRILL_WORDS.shift();
+      recentWords.push(chosenWordObj.word);
+      if (recentWords.length > 10) recentWords.shift();
     } else {
       chosenWordObj = { word: 'resilient', definition: 'able to recover quickly' };
     }
@@ -468,14 +485,38 @@ export function DrillPage({
       // Offline or validation rejection: fall through to local deck-word drill / seed bank
     }
 
-    if (!next) {
+    const exerciseSig = (ex) => {
+      if (!ex) return '';
+      return norm(ex.targetSentence || ex.polishedSentence || ex.clunkySentence || ex.sentence1 || ex.challenge || ex.prompt || '');
+    };
+    const isDuplicateInRound = (ex) => {
+      const sig = exerciseSig(ex);
+      return Boolean(sig && seenExerciseKeysRef.current.has(sig));
+    };
+
+    if (!next || isDuplicateInRound(next)) {
       const localDeck = buildLocalDeckDrill(pillar, tier, chosenWordObj, level);
-      if (localDeck) {
+      if (localDeck && !isDuplicateInRound(localDeck)) {
         next = { ...localDeck, vaultMistakeId: null };
       } else {
-        const seeds = SEED_BANK[pillar]?.[tier];
-        const localSeed = seeds ? seeds[Math.floor(Math.random() * seeds.length)] : null;
-        next = localSeed ? { ...localSeed, vaultMistakeId: null } : { ...fallbackExercise(tier, chosenWordObj.word, level), vaultMistakeId: null };
+        const seeds = SEED_BANK[pillar]?.[tier] || [];
+        const unseenSeeds = seeds.filter((s) => !isDuplicateInRound(s));
+        const pool = unseenSeeds.length > 0 ? unseenSeeds : seeds;
+        const localSeed = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+        if (localSeed) {
+          next = { ...localSeed, vaultMistakeId: null };
+        } else if (!next) {
+          next = { ...fallbackExercise(tier, chosenWordObj.word, level), vaultMistakeId: null };
+        }
+      }
+    }
+
+    const finalSig = exerciseSig(next);
+    if (finalSig) {
+      seenExerciseKeysRef.current.add(finalSig);
+      if (seenExerciseKeysRef.current.size > 20) {
+        const first = seenExerciseKeysRef.current.values().next().value;
+        seenExerciseKeysRef.current.delete(first);
       }
     }
 
@@ -483,7 +524,8 @@ export function DrillPage({
   };
 
   const applyLoadedExercise = (next) => {
-    setCurrentExercise(next);
+    const prepared = next?.type === 'spot-and-fix' ? shuffleSpotAndFix(next) : next;
+    setCurrentExercise(prepared);
     setClauseOrder([]);
     if (next?.type === 'tap-to-punctuate') {
       setPunctMarks(new Array(Math.max(0, (next.segments?.length || 1) - 1)).fill('none'));
@@ -517,8 +559,11 @@ export function DrillPage({
     setNuanceSelection(null);
     setNuanceActiveChip(null);
     setHintRevealed(false);
+    setXpDelta(null);
     setShowRoundSummary(false);
     hasRecordedSlipForSessionRef.current = false;
+    usedModelAnswerRef.current = false;
+    hasPenalizedExerciseRef.current = false;
 
     const cached = !skipPrefetch && prefetchRef.current && prefetchRef.current.tier === tier && prefetchRef.current.pillar === pillar
       ? prefetchRef.current
@@ -610,13 +655,21 @@ export function DrillPage({
 
   const penalize = (isFinal = true) => {
     triggerHaptic('error');
-    setXpDelta({ amount: -5, key: Date.now() });
+    // Cap retry penalties at one −5 XP deduction per exercise so earnest revision isn't punished repeatedly.
+    if (!isFinal && hasPenalizedExerciseRef.current) {
+      setRoundStats(prev => ({ ...prev, streak: 0 }));
+      return;
+    }
+    hasPenalizedExerciseRef.current = true;
+    const currentPillarXp = craftStats?.[pillar]?.xp || 0;
+    const actualLost = Math.min(5, currentPillarXp);
+    if (actualLost > 0) setXpDelta({ amount: -actualLost, key: Date.now() });
     applyOptimistic(-5);
     if (isFinal) {
-      recordRoundOutcome(-5, false);
+      recordRoundOutcome(-actualLost, false);
       triggerPrefetch(selectedTier);
     } else {
-      setRoundStats(prev => ({ ...prev, xpNet: prev.xpNet - 5, streak: 0 }));
+      setRoundStats(prev => ({ ...prev, xpNet: prev.xpNet - actualLost, streak: 0 }));
     }
     if (!uid) return;
     deductCraftXP(uid, { pillar, xpLost: 5 }).catch(err => console.error('Error deducting craft XP:', err));
@@ -843,7 +896,9 @@ export function DrillPage({
       return (exp === '' ? 'none' : exp) === got;
     });
     const userText = buildPunctuatedText(currentExercise.segments, punctMarks);
-    const targetText = currentExercise.targetSentence || buildPunctuatedText(currentExercise.segments, expected);
+    const targetText = Array.isArray(currentExercise.segments) && currentExercise.segments.length >= 2
+      ? buildPunctuatedText(currentExercise.segments, expected)
+      : (currentExercise.targetSentence || '');
     const xp = selectedTier === 2 ? 20 : 15;
 
     if (isCorrect) {
@@ -899,6 +954,22 @@ export function DrillPage({
     if (!isExactModel && !hasExerciseTargetWord(currentExercise?.word, userSubmission, currentExercise)) {
       triggerHaptic('error');
       setFeedback({ isMastered: false, nudge: `Remember to weave the target word "${currentExercise.word}" into your sentence.` });
+      return;
+    }
+
+    // If the user explicitly clicked "Use coach's version" and submitted it verbatim,
+    // conclude the drill honestly with 0 XP (no Vault redemption or habit boost).
+    if (usedModelAnswerRef.current && isExactModel) {
+      setFeedback({
+        isMastered: false,
+        isConcluded: true,
+        feedback: 'Review the coach’s phrasing above and try writing it from scratch next time.',
+        polishedVersion: userSubmission.trim(),
+        xpAwarded: 0,
+        xpDeducted: 0,
+      });
+      recordRoundOutcome(0, false);
+      triggerPrefetch(selectedTier);
       return;
     }
 
@@ -1035,7 +1106,7 @@ export function DrillPage({
     : isTapToPunctuate
     ? `Punctuate${currentExercise.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise.word ? ` · “${currentExercise.word}”` : ''}`
     : selectedTier === 1 ? `Spot & Fix${currentExercise?.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise?.word ? ` · “${currentExercise.word}”` : ''}`
-    : selectedTier === 2 ? `Polish${currentExercise?.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise?.word ? ` · “${currentExercise.word}”` : ''}`
+    : selectedTier === 2 ? `Polish${currentExercise?.featureTag ? ` · ${currentExercise.featureTag}` : ''}${currentExercise?.type !== 'tap-to-swap' && currentExercise?.word ? ` · “${currentExercise.word}”` : ''}`
     : selectedTier === 3 ? (currentExercise?.word ? `Rehabilitate · “${currentExercise.word}”` : 'Rehabilitate')
     : (currentExercise?.word ? `Craft With · “${currentExercise.word}”` : 'Craft');
 
@@ -1399,7 +1470,7 @@ export function DrillPage({
                               textAlign: 'left'
                             }}
                           >
-                            {feedback ? shuffledClauses[poolIdx]?.text : shuffledClauses[poolIdx]?.displayText}
+                            {feedback?.isMastered ? shuffledClauses[poolIdx]?.text : shuffledClauses[poolIdx]?.displayText}
                           </button>
                         ))
                       )}
@@ -1643,12 +1714,13 @@ export function DrillPage({
                           currentExercise.distractorSpans,
                           (phrase) => {
                             triggerHaptic('light');
-                            setSpotDecoyMsg(`“${phrase}” already fits cleanly here—check the highlighted connector.`);
+                            setSpotDecoyMsg(`“${phrase}” already fits cleanly here—keep looking for a clumsier phrase.`);
                           },
                           !!feedback
                         )}
                         {(() => {
                           const ok = swappedToken && swappedToken.toLowerCase() === (currentExercise.correctToken || '').toLowerCase();
+                          const revealed = Boolean(swappedToken || flawSpotted);
                           return (
                             <button
                               type="button"
@@ -1658,19 +1730,28 @@ export function DrillPage({
                                 setFlawSpotted(true);
                                 setSpotDecoyMsg('');
                               }}
-                              style={{
+                              style={revealed ? {
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 padding: '1px 10px',
                                 borderRadius: '8px',
-                                background: swappedToken ? (ok ? 'var(--okbg)' : 'var(--badbg)') : flawSpotted ? 'rgba(124, 136, 255, 0.22)' : 'var(--accbg)',
-                                border: swappedToken ? `1.5px solid ${ok ? 'var(--ok)' : 'var(--bad)'}` : flawSpotted ? '1.5px solid var(--acc)' : '1.5px dashed var(--acc2)',
+                                background: swappedToken ? (ok ? 'var(--okbg)' : 'var(--badbg)') : 'rgba(124, 136, 255, 0.22)',
+                                border: swappedToken ? `1.5px solid ${ok ? 'var(--ok)' : 'var(--bad)'}` : '1.5px solid var(--acc)',
                                 color: swappedToken ? (ok ? 'var(--ok)' : 'var(--bad)') : 'var(--acc2)',
                                 fontWeight: 600,
                                 fontFamily: 'inherit',
                                 fontSize: 'inherit',
                                 cursor: feedback ? 'default' : 'pointer',
                                 margin: '0 4px'
+                              } : {
+                                background: 'transparent',
+                                border: 'none',
+                                borderBottom: '1.5px dotted rgba(255,255,255,0.28)',
+                                padding: '0 2px',
+                                margin: 0,
+                                font: 'inherit',
+                                color: 'inherit',
+                                cursor: feedback ? 'default' : 'pointer',
                               }}
                             >
                               {swappedToken || currentExercise.currentWeakToken || '______'}
@@ -1682,7 +1763,7 @@ export function DrillPage({
                           currentExercise.distractorSpans,
                           (phrase) => {
                             triggerHaptic('light');
-                            setSpotDecoyMsg(`“${phrase}” already fits cleanly here—check the highlighted connector.`);
+                            setSpotDecoyMsg(`“${phrase}” already fits cleanly here—keep looking for a clumsier phrase.`);
                           },
                           !!feedback
                         )}
@@ -1690,11 +1771,11 @@ export function DrillPage({
                       {spotDecoyMsg && !feedback && (
                         <div style={{ fontSize: '12.5px', color: 'var(--org2)' }}>{spotDecoyMsg}</div>
                       )}
-                      <BreathMeter
-                        sentence={swappedToken
-                          ? `${currentExercise.beforeText || ''}${swappedToken}${currentExercise.afterText || ''}`
-                          : currentExercise.polishedSentence}
-                      />
+                      {swappedToken && (
+                        <BreathMeter
+                          sentence={`${currentExercise.beforeText || ''}${swappedToken}${currentExercise.afterText || ''}`}
+                        />
+                      )}
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                       {currentExercise.swappableTokens?.map((tok, i) => {
@@ -1982,7 +2063,10 @@ export function DrillPage({
                       className="inp"
                       rows={3}
                       value={userSubmission}
-                      onChange={e => setUserSubmission(e.target.value)}
+                      onChange={e => {
+                        usedModelAnswerRef.current = false;
+                        setUserSubmission(e.target.value);
+                      }}
                       disabled={!!feedback?.isMastered}
                       placeholder={selectedTier === 3 ? 'Rewrite with natural harmony…' : `Compose a sentence using “${currentExercise.word}”…`}
                       style={{
@@ -2010,6 +2094,8 @@ export function DrillPage({
                   {feedback && (
                     <m.div
                       ref={feedbackRef}
+                      role="status"
+                      aria-live="polite"
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
@@ -2157,6 +2243,9 @@ export function DrillPage({
                               variant="light"
                               size="sm"
                               onClick={() => {
+                                if (showRoundSummary) {
+                                  setRoundStats({ count: 0, clean: 0, xpNet: 0, streak: 0 });
+                                }
                                 targetMistakeRef.current = null;
                                 loadNextExercise(selectedTier);
                               }}
@@ -2172,7 +2261,7 @@ export function DrillPage({
                                 disabled={savedToAnthology}
                                 style={{ width: 'auto', flex: 'none', color: savedToAnthology ? 'var(--ok)' : 'var(--acc2)' }}
                               >
-                                {savedToAnthology ? '✓ Saved' : '+ Anthology'}
+                                {savedToAnthology ? '✓ In Anthology' : '+ Anthology'}
                               </Button>
                             )}
                           </div>
@@ -2200,7 +2289,10 @@ export function DrillPage({
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => setUserSubmission(currentExercise?.samplePolished || currentExercise?.reframedSentence || feedback.polishedVersion)}
+                              onClick={() => {
+                                usedModelAnswerRef.current = true;
+                                setUserSubmission(currentExercise?.samplePolished || currentExercise?.reframedSentence || feedback.polishedVersion);
+                              }}
                               style={{ alignSelf: 'flex-start', width: 'auto', color: 'var(--acc2)', padding: '4px 10px' }}
                             >
                               Use coach’s version

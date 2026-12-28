@@ -34,8 +34,15 @@ test('isDeterministicSpellingAlias allows UK/US equivalence and blocks confusabl
   assert.equal(isDeterministicSpellingAlias('colour', 'color'), true);
   assert.equal(isDeterministicSpellingAlias('analyse', 'analyze'), true);
   assert.equal(isDeterministicSpellingAlias('manoeuvre', 'maneuver'), true);
+  assert.equal(isDeterministicSpellingAlias('travelled', 'traveled'), true);
   assert.equal(isDeterministicSpellingAlias('color', 'color'), false);
-  // Critical safety checks against real distinct word pairs
+  // Critical safety checks against real distinct word pairs / mangled stems
+  assert.equal(isDeterministicSpellingAlias('four', 'for'), false);
+  assert.equal(isDeterministicSpellingAlias('your', 'yor'), false);
+  assert.equal(isDeterministicSpellingAlias('hour', 'hor'), false);
+  assert.equal(isDeterministicSpellingAlias('called', 'caled'), false);
+  assert.equal(isDeterministicSpellingAlias('filled', 'filed'), false);
+  assert.equal(isDeterministicSpellingAlias('seller', 'seler'), false);
   assert.equal(isDeterministicSpellingAlias('affect', 'effect'), false);
   assert.equal(isDeterministicSpellingAlias('desert', 'dessert'), false);
   assert.equal(isDeterministicSpellingAlias('elicit', 'illicit'), false);

@@ -8,7 +8,7 @@ const SCHEMA_VERSIONS = {
   flashcard: 1,
   cloze: 1,
   practiceHints: 1,
-  exercise: 2
+  exercise: 3
 };
 
 const POOL_CAPS = {

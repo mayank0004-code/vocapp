@@ -1381,7 +1381,7 @@ Goal: Help the student build native-like English instincts for sentence formatio
 Rules:
 ${userLevel <= 2 || targetTier <= 2 ? '- Write clean, natural, idiomatic modern English prose without archaic connectors ("wherefore", "albeit" at Lvl 1).\n- Keep sentences under 18 words and easily readable in one natural breath.' : '- Write elevated, natural editorial English prose with varied cadence and authentic collocations.'}
 - Avoid heavy grammatical jargon; focus on native ear, breath, clarity, and structure.
-- Also include "meaningInSentence": ONE concise plain-language sentence explaining what "${targetWord}" specifically means as used in THIS exercise's sentence (mention its part of speech here, e.g. "Here, 'fudge' is a verb meaning to alter or fake numbers to avoid admitting a mistake."). For nuance-duel, briefly clarify the meaning of the winning word in that sentence.
+- Also include "meaningInSentence": ONE concise plain-language sentence explaining what "${targetWord}" specifically means as used in THIS exercise's actual sentence ONLY (mention its part of speech here, e.g. "Here, 'harbor' is a noun meaning a sheltered coastal area where boats dock safely."). NEVER copy unrelated senses or scenarios (like "project deadline" or "harbor doubts") from the dictionary definition if THIS exercise's sentence is about a different sense or setting! For nuance-duel, briefly clarify the meaning of the winning word in that sentence.
 - Also include optional "habitKey" matching ONE of: "clause-stacking", "comma-splice", "breath-trap", "bottom-heavy", "tense-drift", "subject-verb-split", "literal-collocation", "other".
 
 ${tierInstructions}`;

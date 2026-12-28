@@ -967,7 +967,7 @@ export function calcCraftLevel(xp = 0, tierCompletions = {}) {
         nextThreshold: 1000,
         currentBase: 600,
         isCapped: false,
-        nextRequirement: `${Math.max(0, 1000 - xp)} XP & ${Math.max(0, 5 - t4)} more Creative drills for Master`
+        nextRequirement: `${Math.max(0, 1000 - xp)} XP & ${Math.max(0, 5 - t4)} more Creative drill${5 - t4 === 1 ? '' : 's'} for Master`
       };
     }
     // Capped at Level 3 if Tier 4 drills not completed
@@ -990,7 +990,7 @@ export function calcCraftLevel(xp = 0, tierCompletions = {}) {
         nextThreshold: 600,
         currentBase: 300,
         isCapped: false,
-        nextRequirement: `${Math.max(0, 600 - xp)} XP & ${Math.max(0, 3 - t4)} Creative drills for Stylist`
+        nextRequirement: `${Math.max(0, 600 - xp)} XP & ${Math.max(0, 3 - t4)} Creative drill${3 - t4 === 1 ? '' : 's'} for Stylist`
       };
     }
     // Capped at Level 2 if Tier 3 drills not completed
@@ -1013,7 +1013,7 @@ export function calcCraftLevel(xp = 0, tierCompletions = {}) {
         nextThreshold: 300,
         currentBase: 100,
         isCapped: false,
-        nextRequirement: `${Math.max(0, 300 - xp)} XP & ${Math.max(0, 3 - t3)} Vault drills for Wordsmith`
+        nextRequirement: `${Math.max(0, 300 - xp)} XP & ${Math.max(0, 3 - t3)} Vault drill${3 - t3 === 1 ? '' : 's'} for Wordsmith`
       };
     }
     // Capped at Level 1 if Tier 2 drills not completed
@@ -1034,7 +1034,7 @@ export function calcCraftLevel(xp = 0, tierCompletions = {}) {
     nextThreshold: 100,
     currentBase: 0,
     isCapped: false,
-    nextRequirement: `${Math.max(0, 100 - xp)} XP & ${Math.max(0, 3 - t2)} Polish drills for Craftsman`
+    nextRequirement: `${Math.max(0, 100 - xp)} XP & ${Math.max(0, 3 - t2)} Polish drill${3 - t2 === 1 ? '' : 's'} for Craftsman`
   };
 }
 

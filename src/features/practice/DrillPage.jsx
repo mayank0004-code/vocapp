@@ -1035,16 +1035,18 @@ export function DrillPage({
   const handleSaveToAnthology = async () => {
     const textToSave = feedback?.polishedVersion || userSubmission;
     if (!textToSave || !uid || savedToAnthology) return;
+    const seq = loadSeqRef.current;
+    setSavedToAnthology(true);
     try {
       await saveToAnthology(uid, {
         sentence: textToSave,
         word: currentExercise?.word || '',
         pillar,
       });
-      setSavedToAnthology(true);
       triggerHaptic('success');
       showToast('Saved to your Anthology');
     } catch (err) {
+      if (seq === loadSeqRef.current) setSavedToAnthology(false);
       console.error(err);
       showToast('Could not save. Try again.');
     }
@@ -2118,7 +2120,9 @@ export function DrillPage({
                             <span style={{ color: feedback.isMastered ? 'var(--ok)' : 'var(--org2)', fontWeight: 600, fontSize: '14px' }}>
                               {feedback.isMastered
                                 ? `✓ Mastered · +${feedback.xpAwarded || 20} XP`
-                                : `Needs polish · −${feedback.xpDeducted || 5} XP`}
+                                : (feedback.xpDeducted ?? 5) > 0
+                                ? `Needs polish · −${feedback.xpDeducted ?? 5} XP`
+                                : 'Needs polish'}
                             </span>
                             {(feedback.salientFeature || currentExercise?.featureTag) && (
                               <span

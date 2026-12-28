@@ -1342,6 +1342,7 @@ Goal: Help the student build native-like English instincts for sentence formatio
 Rules:
 ${userLevel <= 2 || targetTier <= 2 ? '- Write clean, natural, idiomatic modern English prose without archaic connectors ("wherefore", "albeit" at Lvl 1).\n- Keep sentences under 18 words and easily readable in one natural breath.' : '- Write elevated, natural editorial English prose with varied cadence and authentic collocations.'}
 - Avoid heavy grammatical jargon; focus on native ear, breath, clarity, and structure.
+- Also include "meaningInSentence": ONE concise plain-language sentence explaining what "${targetWord}" specifically means as used in THIS exercise's sentence (mention its part of speech here, e.g. "Here, 'fudge' is a verb meaning to alter or fake numbers to avoid admitting a mistake."). For nuance-duel, briefly clarify the meaning of the winning word in that sentence.
 - Also include optional "habitKey" matching ONE of: "clause-stacking", "comma-splice", "breath-trap", "bottom-heavy", "tense-drift", "subject-verb-split", "literal-collocation", "other".
 
 ${tierInstructions}`;
@@ -1411,61 +1412,9 @@ ${tierInstructions}`;
     return result;
   } catch (error) {
     console.error("Craft generation error:", error);
-    // Graceful fallback incorporating target word with exact tier-appropriate schema
-    if (targetTier === 1) {
-      return {
-        type: "spot-and-fix",
-        pillar: targetPillar,
-        tier: 1,
-        level: userLevel,
-        word: targetWord,
-        clunkySentence: `The project was ${targetWord} yesterday, but today they give up too easily.`,
-        options: [
-          `The project was ${targetWord} yesterday, but today they gives up too easily.`,
-          `The project was ${targetWord} yesterday, but today they give up too easily.`,
-          `The project is ${targetWord} yesterday, but today they giving up too easily.`
-        ],
-        correctIndex: 1,
-        explanation: "Keeping all actions walking together in the past gives the sentence effortless harmony."
-      };
-    } else if (targetTier === 2) {
-      return {
-        type: "tap-to-swap",
-        pillar: targetPillar,
-        tier: 2,
-        level: userLevel,
-        word: targetWord,
-        beforeText: `The team remained ${targetWord}, `,
-        afterText: " they overcame every obstacle with calm determination.",
-        currentWeakToken: "and so",
-        swappableTokens: ["and so", "yet", "wherefore"],
-        correctToken: "yet",
-        polishedSentence: `The team remained ${targetWord}, yet they overcame every obstacle with calm determination.`,
-        explanation: "Using 'yet' creates a crisp contrast and gives the sentence natural balance."
-      };
-    } else if (targetTier === 3) {
-      return {
-        type: "vault-rehab",
-        pillar: targetPillar,
-        tier: 3,
-        level: userLevel,
-        word: targetWord,
-        challenge: `The presentation was ${targetWord} but nobody understood nothing.`,
-        hint: `Use "${targetWord}" to highlight the core strength with clean, positive phrasing.`,
-        samplePolished: `The presentation was ${targetWord}, leaving the audience with clear, actionable insights.`
-      };
-    } else {
-      return {
-        type: "creative-synthesis",
-        pillar: targetPillar,
-        tier: targetTier,
-        level: userLevel,
-        word: targetWord,
-        prompt: `Describe a challenging moment where being ${targetWord} changed the final outcome.`,
-        guideline: `Write a clear, rhythmic sentence highlighting natural cadence.`,
-        samplePolished: `Her ${targetWord} composure steadied the entire room during the critical negotiations.`
-      };
-    }
+    // Never fabricate Mad-Libs sentences like "The project was <noun>".
+    // Let the client fall back cleanly to the word's real sentence or curated SEED_BANK.
+    throw new HttpsError('unavailable', 'Could not generate a craft drill right now.');
   }
 });
 

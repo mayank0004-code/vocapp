@@ -332,48 +332,30 @@ export function DrillPage({
     return entries;
   }, [allWords, currentExercise]);
 
+  const contextMeaningInDrill = typeof currentExercise?.meaningInSentence === 'string'
+    ? currentExercise.meaningInSentence.trim()
+    : '';
+
   const pillarLevel = calcCraftLevel(craftStats?.[pillar]?.xp || 0, craftStats?.[pillar]?.tierCompletions);
 
-  const fallbackExercise = (tier, word, level) => {
-    if (tier === 1) {
-      return {
-        type: 'spot-and-fix', pillar, tier: 1, level, word,
-        clunkySentence: `The players were ${word} yesterday, but today they gives up too easily.`,
-        options: [
-          `The players were ${word} yesterday, but today they gives up too easily.`,
-          `The players were ${word} yesterday, but today they give up too easily.`,
-          `The players is ${word} yesterday, and they giving up too easily.`,
-        ],
-        correctIndex: 1,
-        explanation: `When speaking about a group ("they"), use "give up" instead of "gives up".`,
-      };
-    }
-    if (tier === 2) {
-      return enrichTapToSwap({
-        type: 'tap-to-swap', pillar, tier: 2, level, word,
-        beforeText: `The team remained ${word}, `,
-        afterText: ' they overcame every obstacle with calm determination.',
-        currentWeakToken: 'and so',
-        swappableTokens: ['and so', 'yet', 'while'],
-        correctToken: 'yet',
-        polishedSentence: `The team remained ${word}, yet they overcame every obstacle with calm determination.`,
-        explanation: `Using 'yet' creates a crisp contrast and gives the sentence natural balance.`,
-      });
-    }
-    if (tier === 3) {
-      return {
-        type: 'vault-rehab', pillar, tier: 3, level, word,
-        challenge: `The presentation was ${word} but nobody understood nothing.`,
-        hint: `Keep the phrasing positive and direct without double negatives.`,
-        samplePolished: `The presentation was ${word}, leaving the audience with clear, actionable insights.`,
-      };
-    }
-    return {
-      type: 'creative-synthesis', pillar, tier, level, word,
-      prompt: `Describe a challenging moment where being ${word} changed the final outcome.`,
-      guideline: `Write a clear, rhythmic sentence highlighting natural cadence.`,
-      samplePolished: `Her ${word} composure steadied the entire room during the critical negotiations.`,
+  // Never fabricate Mad-Libs sentences like "The players were <noun>".
+  // Always fall back to a curated, grammatically verified SEED_BANK item.
+  const fallbackExercise = (tier, _word, level) => {
+    const seeds = SEED_BANK[pillar]?.[tier] || SEED_BANK.grammar?.[tier] || SEED_BANK.grammar?.[1] || [];
+    const pick = seeds[0] || {
+      type: 'spot-and-fix',
+      word: 'resilient',
+      clunkySentence: 'The players was resilient yesterday, but today they gives up too easily.',
+      options: [
+        'The players were resilient yesterday, but today they give up too easily.',
+        'The players was resilient yesterday, and today they gave up too easily.',
+        'The players are resilient yesterday, but today they give up too easily.',
+      ],
+      correctIndex: 0,
+      explanation: 'Plural subject "players" takes "were" in the past clause, and "today" shifts to present plural "give up".',
     };
+    const item = { ...pick, pillar, tier, level };
+    return item.type === 'tap-to-swap' ? enrichTapToSwap(item) : item;
   };
 
   const fetchValidatedExercise = async (tier) => {
@@ -2081,7 +2063,7 @@ export function DrillPage({
                               <strong style={{ color: 'var(--fg2)' }}>Native ear rule: </strong>{feedback.ruleOfThumb}
                             </div>
                           )}
-                          {recapWords.length > 0 && (
+                          {(contextMeaningInDrill || recapWords.length > 0) && (
                             <div
                               style={{
                                 padding: '10px 12px',
@@ -2104,6 +2086,12 @@ export function DrillPage({
                               >
                                 Word recap
                               </span>
+                              {contextMeaningInDrill && (
+                                <div style={{ fontSize: '13px', color: 'var(--fg)', lineHeight: 1.45 }}>
+                                  <strong style={{ color: 'var(--acc2)', fontWeight: 600 }}>In this sentence: </strong>
+                                  {contextMeaningInDrill}
+                                </div>
+                              )}
                               {recapWords.map((entry) => (
                                 <div key={entry.word} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                                   <div style={{ fontSize: '13px', color: 'var(--fg2)', lineHeight: 1.4 }}>
@@ -2117,7 +2105,7 @@ export function DrillPage({
                                       <span style={{ color: 'var(--fg2)' }}> — {entry.definition}</span>
                                     )}
                                   </div>
-                                  {entry.contextMeaning && (
+                                  {!contextMeaningInDrill && entry.contextMeaning && (
                                     <div style={{ fontSize: '12.5px', fontStyle: 'italic', color: 'var(--fg3)', lineHeight: 1.4 }}>
                                       {entry.contextMeaning}
                                     </div>

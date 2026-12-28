@@ -261,6 +261,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
   const type = String(parsed.type || '').trim();
   const habitKey = normalizeHabitKey(parsed.habitKey);
   const featureTag = sanitizeTextInput(parsed.featureTag, 60);
+  const meaningInSentence = sanitizeTextInput(parsed.meaningInSentence, 220);
+  const meaningField = meaningInSentence ? { meaningInSentence } : {};
 
   if (type === 'spot-and-fix') {
     const opts = Array.isArray(parsed.options)
@@ -341,7 +343,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         clunkySentence,
         options: opts,
         correctIndex: idx,
-        explanation
+        explanation,
+        ...meaningField
       }
     };
   }
@@ -387,7 +390,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         swappableTokens: tokens,
         correctToken,
         polishedSentence,
-        explanation
+        explanation,
+        ...meaningField
       }
     };
   }
@@ -411,7 +415,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         instruction: sanitizeTextInput(parsed.instruction || 'Tap the phrases in order to build a natural native sentence.', 180),
         clauses,
         targetSentence,
-        explanation: sanitizeTextInput(parsed.explanation, 360)
+        explanation: sanitizeTextInput(parsed.explanation, 360),
+        ...meaningField
       }
     };
   }
@@ -445,7 +450,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         correctMarks,
         allowedMarks: allowedMarks.length >= 2 ? allowedMarks : ['none', ',', ';', '—'],
         targetSentence,
-        explanation: sanitizeTextInput(parsed.explanation, 360)
+        explanation: sanitizeTextInput(parsed.explanation, 360),
+        ...meaningField
       }
     };
   }
@@ -488,7 +494,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         correctMapping,
         hint: sanitizeTextInput(parsed.hint, 200),
         nuanceExplanation,
-        explanation: nuanceExplanation
+        explanation: nuanceExplanation,
+        ...meaningField
       }
     };
   }
@@ -511,7 +518,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         featureTag: featureTag || 'Sentence Rehab',
         challenge,
         hint,
-        samplePolished
+        samplePolished,
+        ...meaningField
       }
     };
   }
@@ -534,7 +542,8 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
         featureTag: featureTag || 'Native Craft',
         prompt,
         guideline,
-        samplePolished
+        samplePolished,
+        ...meaningField
       }
     };
   }

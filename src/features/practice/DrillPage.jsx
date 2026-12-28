@@ -334,16 +334,15 @@ export function DrillPage({
       if (!key || seen.has(key)) continue;
       const pos = typeof (match.partOfSpeech || match.pos) === 'string' ? (match.partOfSpeech || match.pos).trim() : '';
       const definition = typeof match.definition === 'string' ? match.definition.trim() : '';
-      const contextMeaning = typeof match.contextMeaning === 'string' ? match.contextMeaning.trim() : '';
       const forms = [...new Set(
         (Array.isArray(match.wordFamily) ? match.wordFamily : [])
           .filter((f) => typeof f === 'string')
           .map((f) => f.trim())
           .filter((f) => f && f.toLowerCase() !== key)
       )].slice(0, 6);
-      if (!definition && !contextMeaning && forms.length === 0) continue;
+      if (!definition && forms.length === 0) continue;
       seen.add(key);
-      entries.push({ word: match.word, pos, definition, contextMeaning, forms });
+      entries.push({ word: match.word, pos, definition, forms });
     }
     return entries;
   }, [allWords, currentExercise]);
@@ -2195,11 +2194,6 @@ export function DrillPage({
                                       <span style={{ color: 'var(--fg2)' }}> — {entry.definition}</span>
                                     )}
                                   </div>
-                                  {!contextMeaningInDrill && entry.contextMeaning && (
-                                    <div style={{ fontSize: '12.5px', fontStyle: 'italic', color: 'var(--fg3)', lineHeight: 1.4 }}>
-                                      {entry.contextMeaning}
-                                    </div>
-                                  )}
                                   {entry.forms.length > 0 && (
                                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '5px', marginTop: '2px' }}>
                                       <span style={{ fontSize: '11.5px', color: 'var(--mute)' }}>Forms:</span>

@@ -4,25 +4,26 @@ import { springs } from '../../motion/springs';
 import Button from '../../ui/Button';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
-import { deletePendingWord, restorePendingWord } from '../../services/db';
+import { deletePendingWord, restorePendingWord, restoreArchivedWord } from '../../services/db';
 import { useData } from '../../data/DataProvider';
-import { formatWhen, expiryPhrase } from './when';
+import { formatWhen, archivePhrase } from './when';
 
 const REVEAL = 96; // px the row rests open at to show the Remove button
 
-function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
+function SavedRow({ item, onPractice, onOpenDetails, onRemove, isArchived = false, onRestore = null }) {
   // Motion value, not state: tracking the drag must not re-render the row
   const x = useMotionValue(0);
   // The red action layer only exists visually while the row is pulled, so it
   // can't bleed around the row's rounded corners at rest.
   const actionOpacity = useTransform(x, [-24, 0], [1, 0]);
   const draggedRef = useRef(false);
-  const isExpiring = typeof item.expiresInDays === 'number' && item.expiresInDays <= 2;
+  const isArchivingSoon = !isArchived && typeof item.daysUntilArchive === 'number' && item.daysUntilArchive <= 2;
 
-  // Real age/expiry from createdAt (DataProvider sets expiresInDays from it).
   const savedWhen = formatWhen(item.createdAt);
-  const dueLabel = isExpiring
-    ? expiryPhrase(item.expiresInDays).replace(/^e/, 'E')
+  const dueLabel = isArchived
+    ? (savedWhen ? `Archived · saved ${savedWhen}` : 'Archived')
+    : isArchivingSoon
+    ? archivePhrase(item.daysUntilArchive).replace(/^a/, 'A')
     : savedWhen ? `Saved ${savedWhen}` : 'Saved for later';
 
   const settle = (to, velocity = 0) => animate(x, to, { ...springs.springBack, velocity });
@@ -141,14 +142,27 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
           <span
             style={{
               fontSize: '13px',
-              color: isExpiring ? 'var(--org2)' : 'var(--mute)',
-              fontWeight: isExpiring ? 500 : 400
+              color: isArchivingSoon ? 'var(--org2)' : 'var(--mute)',
+              fontWeight: isArchivingSoon ? 500 : 400
             }}
           >
             {dueLabel}
           </span>
         </div>
 
+        {isArchived && onRestore && (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={(e) => {
+              e.stopPropagation();
+              onRestore(item);
+            }}
+            style={{ flex: 'none', height: '32px', padding: '0 10px', fontSize: '12.5px', color: 'var(--acc2)', border: '1px solid rgba(124,136,255,0.35)' }}
+          >
+            Restore
+          </Button>
+        )}
         <Button
           variant="grey"
           size="xs"
@@ -193,11 +207,26 @@ function SavedRow({ item, onPractice, onOpenDetails, onRemove }) {
 
 export function SavedList({
   savedWords = [],
+  archivedWords = [],
   onPractice = () => {},
+  onComboWrite = null,
   onOpenWord = () => {}
 }) {
   const { currentUser } = useData();
   const [removedIds, setRemovedIds] = useState(new Set());
+  const [showArchived, setShowArchived] = useState(false);
+
+  const handleRestoreArchived = (item) => {
+    if (!currentUser?.uid) return;
+    const wordKey = item.id || item.word;
+    triggerHaptic('success');
+    restoreArchivedWord(currentUser.uid, wordKey)
+      .then(() => showToast(<span>Restored <em className="serif">{item.word}</em> to your queue</span>))
+      .catch((err) => {
+        console.error('Failed to restore archived word:', err);
+        showToast(<span>Couldn’t restore <em className="serif">{item.word}</em>. Try again.</span>);
+      });
+  };
 
   // Optimistic: hide the row, delete in the background (the local cache drops
   // it at once) and offer Undo straight away rather than after the server ack.
@@ -240,9 +269,10 @@ export function SavedList({
 
   // Once the listener confirms a row is gone, forget it was hidden, so the
   // same word saved again later shows up instead of staying invisible.
+  // Check BOTH active and archived lists so deleting an archived word stays hidden.
   useEffect(() => {
     if (removedIds.size === 0) return;
-    const present = new Set(savedWords.map(w => w.id || w.word));
+    const present = new Set([...savedWords, ...archivedWords].map(w => w.id || w.word));
     const stale = [...removedIds].filter(k => !present.has(k));
     if (stale.length === 0) return;
     setRemovedIds(prev => {
@@ -250,9 +280,10 @@ export function SavedList({
       stale.forEach(k => next.delete(k));
       return next;
     });
-  }, [savedWords, removedIds]);
+  }, [savedWords, archivedWords, removedIds]);
 
   const visibleList = savedWords.filter(w => !removedIds.has(w.id || w.word));
+  const visibleArchived = archivedWords.filter(w => !removedIds.has(w.id || w.word));
 
   return (
     <section
@@ -266,21 +297,43 @@ export function SavedList({
       className="card savedc"
       aria-label="Saved for later"
     >
-      {/* Header */}
+      {/* Mobile-safe stacked header */}
       <div
         style={{
           display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'baseline',
+          flexDirection: 'column',
+          gap: '4px',
           padding: '12px 14px 8px'
         }}
         className="hd"
       >
-        <b style={{ fontSize: '15px', fontWeight: 600 }}>
-          Saved for later · {visibleList.length}
-        </b>
-        <span style={{ fontSize: '13px', color: 'var(--mute)' }}>
-          kept for 7 days
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+          <b style={{ fontSize: '15px', fontWeight: 600 }}>
+            Saved for later · {visibleList.length}
+          </b>
+          {onComboWrite && visibleList.length >= 2 && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => onComboWrite(visibleList.slice(0, 3))}
+              style={{
+                width: 'auto',
+                flex: 'none',
+                height: '30px',
+                padding: '0 12px',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                background: 'var(--accbg)',
+                color: 'var(--acc2)',
+                border: '1px solid rgba(124,136,255,0.3)'
+              }}
+            >
+              Combo write
+            </Button>
+          )}
+        </div>
+        <span style={{ fontSize: '12.5px', color: 'var(--mute)' }}>
+          Moves to archive after 14 days untouched
         </span>
       </div>
 
@@ -296,14 +349,16 @@ export function SavedList({
         {visibleList.length === 0 ? (
           <div
             style={{
-              padding: '24px 16px',
+              padding: '20px 16px',
               textAlign: 'center',
               color: 'var(--mute)',
               fontSize: '14px',
               lineHeight: 1.5
             }}
           >
-            No saved words. Use “Save for later” after looking up a word.
+            {visibleArchived.length > 0
+              ? 'Active queue is clear — older words are in Archive below.'
+              : 'No saved words. Use “Save for later” after looking up a word.'}
           </div>
         ) : (
           <AnimatePresence initial={false}>
@@ -326,6 +381,49 @@ export function SavedList({
           </AnimatePresence>
         )}
       </div>
+
+      {/* Collapsed Archived section (>14 days untouched, never deleted) */}
+      {visibleArchived.length > 0 && (
+        <div style={{ marginTop: '10px', borderTop: '0.5px solid var(--line)', paddingTop: '8px' }}>
+          <button
+            type="button"
+            onClick={() => setShowArchived(prev => !prev)}
+            aria-expanded={showArchived}
+            style={{
+              width: '100%',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '8px 14px',
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--fg3)',
+              fontSize: '13.5px',
+              fontWeight: 600,
+              cursor: 'pointer',
+              fontFamily: 'inherit'
+            }}
+          >
+            <span>Archived · {visibleArchived.length}</span>
+            <span style={{ fontSize: '12px', color: 'var(--mute)' }}>{showArchived ? 'Hide' : 'Show'}</span>
+          </button>
+          {showArchived && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
+              {visibleArchived.map((item) => (
+                <SavedRow
+                  key={item.id || item.word}
+                  item={item}
+                  isArchived={true}
+                  onRestore={handleRestoreArchived}
+                  onPractice={() => onPractice(item)}
+                  onOpenDetails={() => onOpenWord(item)}
+                  onRemove={handleRemove}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Swipe Hint */}
       {visibleList.length > 0 && (

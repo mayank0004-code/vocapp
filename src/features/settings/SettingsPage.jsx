@@ -87,6 +87,7 @@ export function SettingsPage({
   const [customTime, setCustomTime] = useState(settings?.customTime || '18:00');
   const [autoAdjust, setAutoAdjust] = useState(settings?.autoAdjustLevel !== false);
   const [level, setLevel] = useState(clampLevel(settings?.englishLevel));
+  const [dailyNewWordGoal, setDailyNewWordGoal] = useState([1, 2, 3, 5].includes(settings?.dailyNewWordGoal) ? settings.dailyNewWordGoal : 3);
 
   const [questions, setQuestions] = useState([]);
   const [questionsLoading, setQuestionsLoading] = useState(!!currentUser?.uid);
@@ -119,6 +120,7 @@ export function SettingsPage({
       setCustomTime(data.customTime || '18:00');
       setAutoAdjust(data.autoAdjustLevel !== false);
       setLevel(clampLevel(data.englishLevel));
+      setDailyNewWordGoal([1, 2, 3, 5].includes(data.dailyNewWordGoal) ? data.dailyNewWordGoal : 3);
     }).catch(console.error);
     return () => { cancelled = true; };
   }, [uid]);
@@ -177,9 +179,13 @@ export function SettingsPage({
 
   const handleTimingChange = (mode) => {
     if (mode === timingMode) return;
+    const prev = timingMode;
     setTimingMode(mode);
     triggerHaptic('light');
-    updateSettings({ timingMode: mode });
+    Promise.resolve(updateSettings({ timingMode: mode })).catch(() => {
+      setTimingMode(prev);
+      showToast('Couldn’t save reminder timing. Try again.');
+    });
   };
 
   // The time picker fires on every wheel tick / keystroke: save once the
@@ -198,18 +204,43 @@ export function SettingsPage({
   };
 
   const handleToggleAuto = () => {
+    const prev = autoAdjust;
     const next = !autoAdjust;
     setAutoAdjust(next);
     triggerHaptic('light');
-    Promise.resolve(updateSettings({ autoAdjustLevel: next })).then(notifySettingsChanged);
+    Promise.resolve(updateSettings({ autoAdjustLevel: next }))
+      .then(notifySettingsChanged)
+      .catch(() => {
+        setAutoAdjust(prev);
+        showToast('Couldn’t save auto-adjust setting. Try again.');
+      });
     showToast(next ? 'Auto-adjust on' : `Locked to L${level}`);
   };
 
   const handleSelectLevel = (n) => {
+    const prev = level;
     setLevel(n);
     triggerHaptic('light');
-    Promise.resolve(updateSettings({ englishLevel: n })).then(notifySettingsChanged);
+    Promise.resolve(updateSettings({ englishLevel: n }))
+      .then(notifySettingsChanged)
+      .catch(() => {
+        setLevel(prev);
+        showToast('Couldn’t save difficulty level. Try again.');
+      });
     showToast(`Level set to L${n} · ${LEVELS.find(l => l.n === n)?.name}`);
+  };
+
+  const handleSelectDailyGoal = (n) => {
+    if (n === dailyNewWordGoal) return;
+    const prev = dailyNewWordGoal;
+    setDailyNewWordGoal(n);
+    triggerHaptic('light');
+    Promise.resolve(updateSettings({ dailyNewWordGoal: n }))
+      .then(() => showToast(`Daily new-word goal set to ${n}`))
+      .catch(() => {
+        setDailyNewWordGoal(prev);
+        showToast('Couldn’t save daily goal. Try again.');
+      });
   };
 
   const handleExport = async (format) => {
@@ -501,6 +532,50 @@ export function SettingsPage({
           </div>
           <p className="note">
             Sets the sentence length and complexity of your Practice drills.
+          </p>
+        </div>
+
+        {/* Daily Queue Pace Group */}
+        <div className="sgroup">
+          <span className="lab">Daily new words</span>
+          <div className="set">
+            <div className="col" style={{ gap: '10px' }}>
+              <span>New words per day from your queue</span>
+              <div
+                role="radiogroup"
+                aria-label="Daily new words goal"
+                style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' }}
+              >
+                {[1, 2, 3, 5].map((n) => {
+                  const active = dailyNewWordGoal === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleSelectDailyGoal(n)}
+                      style={{
+                        height: '40px',
+                        borderRadius: '12px',
+                        background: active ? 'var(--accbg)' : 'var(--card2)',
+                        border: active ? '1.5px solid var(--acc2)' : '1px solid var(--line)',
+                        color: active ? 'var(--acc2)' : 'var(--fg2)',
+                        fontSize: '15px',
+                        fontWeight: active ? 700 : 500,
+                        cursor: 'pointer',
+                        fontFamily: 'inherit'
+                      }}
+                    >
+                      {n}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+          <p className="note">
+            Keeps your Today plan calm even when dozens of words are waiting in your queue.
           </p>
         </div>
 

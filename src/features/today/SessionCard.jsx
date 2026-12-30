@@ -10,20 +10,27 @@ export function SessionCard({
   itemsDone = 0,
   totalItems = 0,
   reviewsDone = 0,
-  wordWritten = false,
+  wordsAddedToday = 0,
+  wordsRemainingToday = 0,
+  newWordTarget = 0,
+  dailyGoal = 3,
+  queueDaysEstimate = 0,
+  activeQueueCount = 0,
   streak = 0,
   highestStreak = 0,
   activeDates = [],
   activationKey = 0,
   onStartSession = () => {},
   onOnlyReviews = () => {},
-  onOnlyDrills = () => {}
+  onOnlyDrills = () => {},
+  onComboWrite = null
 }) {
   const isSessionDone = totalItems > 0 && itemsDone >= totalItems;
   const itemsLeft = Math.max(0, totalItems - itemsDone);
   // Rough time left: ~15s a review, ~1 min a sentence, ~1 min a drill
-  const minutesLeft = Math.max(1, Math.round(dueWordsCount * 0.25 + (!wordWritten && targetWord ? 3 : 0) + drillsRemaining));
+  const minutesLeft = Math.max(1, Math.round(dueWordsCount * 0.25 + wordsRemainingToday + drillsRemaining));
   const reviewsFinished = dueWordsCount === 0 && reviewsDone > 0;
+  const writingFinished = newWordTarget > 0 && wordsRemainingToday <= 0;
   const drillsFinished = drillsRemaining <= 0;
   const struck = (done) => ({
     textDecoration: done ? 'line-through' : 'none',
@@ -135,16 +142,18 @@ export function SessionCard({
             display: 'flex',
             alignItems: 'center',
             gap: '12px',
-            ...struck(wordWritten),
+            ...struck(writingFinished),
             '--i': 2
           }}
         >
           <i style={{ width: '8px', height: '8px', borderRadius: '4px', background: '#B9C0FF', flexShrink: 0 }} />
           <span>
-            {wordWritten
-              ? 'Writing practice done'
-              : targetWord
-              ? <>Write 3 sentences with <em className="serif" style={{ fontSize: '17px' }}>{targetWord}</em></>
+            {writingFinished
+              ? `New words done (${wordsAddedToday}/${newWordTarget})`
+              : wordsRemainingToday === 1 && targetWord
+              ? <>Write 1 sentence with <em className="serif" style={{ fontSize: '17px' }}>{targetWord}</em></>
+              : wordsRemainingToday > 1 && targetWord
+              ? <>{wordsAddedToday}/{newWordTarget} new words added · next: <em className="serif" style={{ fontSize: '17px' }}>{targetWord}</em></>
               : 'Save a word to practice writing with it'}
           </span>
         </li>
@@ -165,6 +174,27 @@ export function SessionCard({
           </span>
         </li>
       </ul>
+      {activeQueueCount > dailyGoal && (
+        <p style={{ margin: '-8px 0 0', fontSize: '12.5px', color: 'var(--mute)', position: 'relative', zIndex: 1 }}>
+          {activeQueueCount} in queue · ~{queueDaysEstimate} {queueDaysEstimate === 1 ? 'day' : 'days'} at {dailyGoal}/day
+        </p>
+      )}
+      {onComboWrite && activeQueueCount >= 2 && wordsRemainingToday >= 2 && (
+        <div style={{ position: 'relative', zIndex: 1, marginTop: '-6px' }}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onComboWrite}
+            style={{
+              background: 'var(--accbg)',
+              color: 'var(--acc2)',
+              border: '1px solid rgba(124,136,255,0.3)'
+            }}
+          >
+            Combo write (2–3 words in 1 sentence)
+          </Button>
+        </div>
+      )}
 
       {/* Main Action Button with Shimmer Highlight */}
       <div

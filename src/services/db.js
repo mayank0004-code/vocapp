@@ -1,4 +1,20 @@
-import { collection, doc, setDoc, getDocs, getDoc, query, where, deleteDoc, increment, addDoc, orderBy, limit, onSnapshot, arrayUnion, runTransaction } from 'firebase/firestore';
+import { collection, doc, setDoc, getDocs, getDoc, query, where, deleteDoc, increment, addDoc, orderBy, limit, onSnapshot, arrayUnion, runTransaction, writeBatch } from 'firebase/firestore';
+
+export const DEFAULT_USER_SETTINGS = {
+  notificationsEnabled: false,
+  timingMode: 'smart',
+  customTime: '18:00',
+  englishLevel: 1,
+  autoAdjustLevel: true,
+  dailyNewWordGoal: 3
+};
+
+export function stripDerivedWordFields(word = {}) {
+  if (!word || typeof word !== 'object') return {};
+  // eslint-disable-next-line no-unused-vars
+  const { id, expiresInDays, daysUntilArchive, isArchived, isArchivingSoon, isExpiringSoon, dueLabel, queueStart, ...clean } = word;
+  return clean;
+}
 import { db, messaging } from '../firebase';
 import { getToken } from 'firebase/messaging';
 
@@ -43,6 +59,7 @@ export async function saveUserSettings(userId, settingsPayload) {
     await setDoc(settingsRef, settingsPayload, { merge: true });
   } catch (error) {
     console.error("Error saving user settings:", error);
+    throw error;
   }
 }
 
@@ -50,10 +67,10 @@ export async function getUserSettings(userId) {
   try {
     const settingsRef = doc(db, 'users', userId, 'profile', 'settings');
     const snapshot = await getDoc(settingsRef);
-    return snapshot.exists() ? snapshot.data() : { notificationsEnabled: false, timingMode: 'smart', customTime: '18:00', englishLevel: 1, autoAdjustLevel: true };
+    return snapshot.exists() ? { ...DEFAULT_USER_SETTINGS, ...snapshot.data() } : { ...DEFAULT_USER_SETTINGS };
   } catch (error) {
     console.error("Error getting user settings:", error);
-    return { notificationsEnabled: false, timingMode: 'smart', customTime: '18:00', englishLevel: 1, autoAdjustLevel: true };
+    return { ...DEFAULT_USER_SETTINGS };
   }
 }
 
@@ -97,23 +114,89 @@ export async function logNotificationClick(userId, tone) {
 
 export async function saveLearnedWord(userId, wordData) {
   try {
-    const wordRef = doc(db, 'users', userId, 'vocabulary', wordData.word.toLowerCase());
-    
+    const clean = stripDerivedWordFields(wordData);
+    const wordKey = String(clean.word || '').toLowerCase().trim();
+    const wordRef = doc(db, 'users', userId, 'vocabulary', wordKey);
+
     const nextReviewDate = new Date();
     nextReviewDate.setDate(nextReviewDate.getDate() + 1); // First review in 1 day
 
     await setDoc(wordRef, {
-      ...wordData,
-      word: wordData.word.toLowerCase(),
+      ...clean,
+      word: wordKey,
       interval: 1,
       nextReviewDate: nextReviewDate.getTime(),
-      createdAt: wordData.createdAt || new Date().getTime(),
+      createdAt: clean.createdAt || new Date().getTime(),
+      restoredAt: null,
       status: 'learned'
     }, { merge: true });
   } catch (error) {
     console.error("Error saving word:", error);
     throw error;
   }
+}
+
+const ALLOWED_SENTENCE_SLOTS = ['factualSentence', 'personalSentence', 'questionSentence'];
+
+/**
+ * Adds/updates reinforcement sentence slot(s) on an already-learned word
+ * without touching interval, nextReviewDate, createdAt, status, or comboWords.
+ */
+export async function saveWordSentenceAddon(userId, wordId, sentencePatch = {}) {
+  try {
+    const docId = String(wordId || '').toLowerCase().trim();
+    if (!docId) throw new Error('wordId is required');
+    const cleanPatch = {};
+    for (const key of ALLOWED_SENTENCE_SLOTS) {
+      const val = typeof sentencePatch?.[key] === 'string' ? sentencePatch[key].trim() : '';
+      if (val) cleanPatch[key] = val;
+    }
+    if (Object.keys(cleanPatch).length === 0) return;
+    const wordRef = doc(db, 'users', userId, 'vocabulary', docId);
+    await setDoc(wordRef, cleanPatch, { merge: true });
+  } catch (error) {
+    console.error("Error saving sentence addon:", error);
+    throw error;
+  }
+}
+
+/**
+ * Atomically graduates 1–3 passing words from Combo Write into the dictionary/SRS.
+ * Sibling `comboWords` lists ONLY passing words (never failed/omitted words left in queue),
+ * and is omitted when only 1 word is saved.
+ */
+export async function saveComboLearnedWords(userId, passingEntries = [], sharedSentence = '') {
+  if (!userId || !Array.isArray(passingEntries) || passingEntries.length === 0) return;
+  const trimmedSentence = String(sharedSentence || '').trim();
+  const now = Date.now();
+  const nextReview = new Date(now);
+  nextReview.setDate(nextReview.getDate() + 1);
+  const nextReviewMs = nextReview.getTime();
+
+  const passingHeadwords = passingEntries.map(e => String(e.word || '').toLowerCase().trim()).filter(Boolean);
+  const batch = writeBatch(db);
+
+  for (const entry of passingEntries) {
+    const clean = stripDerivedWordFields(entry);
+    const wordKey = String(clean.word || '').toLowerCase().trim();
+    if (!wordKey) continue;
+    const siblings = passingHeadwords.filter(w => w !== wordKey);
+    const wordRef = doc(db, 'users', userId, 'vocabulary', wordKey);
+    const payload = {
+      ...clean,
+      word: wordKey,
+      factualSentence: trimmedSentence,
+      interval: 1,
+      nextReviewDate: nextReviewMs,
+      createdAt: clean.createdAt || now,
+      restoredAt: null,
+      status: 'learned'
+    };
+    if (siblings.length > 0) payload.comboWords = siblings;
+    batch.set(wordRef, payload, { merge: true });
+  }
+
+  await batch.commit();
 }
 
 export async function getDueWords(userId) {
@@ -273,15 +356,33 @@ export async function deleteLearnedWord(userId, wordId) {
 
 export async function savePendingWord(userId, wordData) {
   try {
-    const wordRef = doc(db, 'users', userId, 'vocabulary', wordData.word.toLowerCase());
+    const clean = stripDerivedWordFields(wordData);
+    const wordKey = String(clean.word || '').toLowerCase().trim();
+    const wordRef = doc(db, 'users', userId, 'vocabulary', wordKey);
     await setDoc(wordRef, {
-      ...wordData,
-      word: wordData.word.toLowerCase(),
+      ...clean,
+      word: wordKey,
       createdAt: new Date().getTime(),
+      restoredAt: null,
       status: 'pending'
     }, { merge: true });
   } catch (error) {
     console.error("Error saving pending word:", error);
+    throw error;
+  }
+}
+
+export async function restoreArchivedWord(userId, wordId) {
+  try {
+    const docId = String(wordId || '').toLowerCase().trim();
+    if (!docId) throw new Error('wordId is required');
+    const wordRef = doc(db, 'users', userId, 'vocabulary', docId);
+    await setDoc(wordRef, {
+      restoredAt: Date.now(),
+      status: 'pending'
+    }, { merge: true });
+  } catch (error) {
+    console.error("Error restoring archived word:", error);
     throw error;
   }
 }
@@ -309,46 +410,31 @@ export async function getPendingWords(userId) {
 }
 
 // Undo for a removed saved word: puts the doc back exactly as it was,
-// keeping its original createdAt so the 7-day expiry doesn't restart.
+// preserving its original createdAt/restoredAt so its 14-day archive clock doesn't restart.
 export async function restorePendingWord(userId, wordData) {
-  // eslint-disable-next-line no-unused-vars
-  const { id, expiresInDays, dueLabel, isExpiringSoon, ...data } = wordData;
-  const wordRef = doc(db, 'users', userId, 'vocabulary', id || data.word.toLowerCase());
+  const docId = wordData?.id || String(wordData?.word || '').toLowerCase().trim();
+  const data = stripDerivedWordFields(wordData);
+  const wordRef = doc(db, 'users', userId, 'vocabulary', docId);
   await setDoc(wordRef, {
     ...data,
-    word: data.word.toLowerCase(),
+    word: String(data.word || docId).toLowerCase().trim(),
     createdAt: data.createdAt || new Date().getTime(),
+    ...(data.restoredAt ? { restoredAt: data.restoredAt } : {}),
     status: 'pending'
   }, { merge: true });
 }
 
+// Soft-archive model: NEVER auto-delete pending words.
+// DataProvider partitions them into Active Queue (<=14d) vs Archived (>14d) dynamically.
 export function listenToPendingWords(userId, callback) {
   const vocabRef = collection(db, 'users', userId, 'vocabulary');
   const q = query(vocabRef, where('status', '==', 'pending'));
   return onSnapshot(q, (snapshot) => {
-    const now = new Date().getTime();
-    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-    const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
-    
-    const validWords = [];
-    
-    snapshot.docs.forEach(doc => {
-      const data = doc.data();
-      const age = now - (data.createdAt || now);
-      
-      if (age > SEVEN_DAYS_MS) {
-        // Auto-delete if older than 7 days
-        deleteDoc(doc.ref).catch(console.error);
-      } else {
-        validWords.push({
-          id: doc.id,
-          ...data,
-          isExpiringSoon: age > FIVE_DAYS_MS
-        });
-      }
-    });
-    
-    callback(validWords);
+    const pendingList = snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data()
+    }));
+    callback(pendingList);
   }, (error) => {
     console.error("Error listening to pending words:", error);
   });
@@ -643,7 +729,7 @@ export async function savePracticeResult(userId, isCorrect, errorTags, mistakeDa
 
     if (!mistakeData || isIncomplete) return null;
 
-    // Genuine first-attempt writing slip from the 3-sentence word-saving flow:
+    // Genuine first-attempt writing slip from the word-saving flow:
     // feed into Mistake Vault, profile/mistakes, and profile/styleProfile via
     // recordStudioSlip tagged source: 'word-writing' (keeps legacy 'practice' docs excluded).
     if (!isCorrect && !isRevisionAttempt) {
@@ -1464,7 +1550,7 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
-export function recordTodayProgress(userId, kind) {
+export function recordTodayProgress(userId, kind, count = 1) {
   if (!userId) return Promise.resolve();
   return enqueueStatsTask(userId, async () => {
     try {
@@ -1477,6 +1563,7 @@ export function recordTodayProgress(userId, kind) {
         date: todayStr,
         reviewsDone: 0,
         drillsDone: 0,
+        wordsAdded: 0,
         wordWritten: false
       };
 
@@ -1485,6 +1572,9 @@ export function recordTodayProgress(userId, kind) {
       } else if (kind === 'drill') {
         today.drillsDone = (today.drillsDone || 0) + 1;
       } else if (kind === 'word') {
+        const prev = typeof today.wordsAdded === 'number' ? today.wordsAdded : (today.wordWritten ? 1 : 0);
+        const safeCount = Math.max(1, Math.floor(Number(count) || 1));
+        today.wordsAdded = prev + safeCount;
         today.wordWritten = true;
       }
 

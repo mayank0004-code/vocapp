@@ -5,12 +5,12 @@ import Button from '../../ui/Button';
 import NavBar from '../../ui/NavBar';
 import ReportIssueButton from '../../ui/ReportIssueButton';
 import { showToast } from '../../ui/Toast';
-import { deleteLearnedWord, deletePendingWord, restorePendingWord } from '../../services/db';
+import { deleteLearnedWord, deletePendingWord, restorePendingWord, restoreArchivedWord } from '../../services/db';
 import { useData } from '../../data/DataProvider';
 import { safeStr, toCollocations, toCommonMistakes, renderMistake } from './wordFormat';
-import { getWordStrength, nextReviewLabel, savedLabel, restoreLearnedWord, STRENGTH_LABELS } from './wordStatus';
+import { getWordStrength, nextReviewLabel, savedLabel, restoreLearnedWord, deriveSentenceProgress, ARCHIVE_MS, STRENGTH_LABELS } from './wordStatus';
 
-export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = false, backLabel = 'Words', onPractice = null }) {
+export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = false, backLabel = 'Words', onPractice = null, onAddStage = null }) {
   const { currentUser, craft, words, pendingWords } = useData();
   const [isDeleting, setIsDeleting] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
@@ -27,6 +27,10 @@ export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = f
   }, [wordProp, words, pendingWords]);
 
   const isSaved = word.status === 'pending';
+  const isArchived = isSaved && (Date.now() - (Math.max(word.restoredAt || 0, word.createdAt || 0) || Date.now()) >= ARCHIVE_MS);
+  const sentenceProgress = deriveSentenceProgress(word);
+  const comboSiblings = Array.isArray(word.comboWords) ? word.comboWords.filter(Boolean) : [];
+  const slotLabels = { factualSentence: 'factual', personalSentence: 'personal', questionSentence: 'question' };
   const headword = word.word || '';
   const definition = safeStr(word.definition);
   const pos = safeStr(word.partOfSpeech || word.pos);
@@ -179,11 +183,27 @@ export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = f
         {definition}
       </p>
 
-      {isSaved && onPractice && (
-        <div style={{ margin: '18px 20px 0' }}>
-          <Button variant="pri" onClick={() => onPractice(word)}>
-            Practice now · 3 sentences
-          </Button>
+      {isSaved && (onPractice || isArchived) && (
+        <div style={{ margin: '18px 20px 0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          {onPractice && (
+            <Button variant="pri" onClick={() => onPractice(word)}>
+              Practice now · 1 sentence
+            </Button>
+          )}
+          {isArchived && (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (!currentUser?.uid) return;
+                const docId = word.id || String(headword).toLowerCase();
+                restoreArchivedWord(currentUser.uid, docId)
+                  .then(() => showToast(<span>Restored <em className="serif">{headword}</em> to your queue</span>))
+                  .catch(() => showToast(<span>Couldn’t restore <em className="serif">{headword}</em>.</span>));
+              }}
+            >
+              Restore to queue
+            </Button>
+          )}
         </div>
       )}
 
@@ -288,23 +308,47 @@ export function WordDetailPage({ word: wordProp, onBack = () => {}, isInline = f
           </div>
         )}
 
-        {sentences.length > 0 && (
+        {(sentences.length > 0 || (!isSaved && onAddStage && sentenceProgress.nextMissingSlot)) && (
           <div style={{ padding: '16px', borderRadius: '18px', background: 'var(--card)' }}>
-            <span style={{ fontSize: '12px', color: 'var(--mute)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              Your sentences
-            </span>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
-              {sentences.map((sent, i) => (
-                <div key={sent.label} style={{ borderTop: i > 0 ? '0.5px solid var(--line)' : 'none', paddingTop: i > 0 ? '8px' : 0 }}>
-                  <span style={{ fontSize: '12px', color: 'var(--mute)', fontWeight: 600, textTransform: 'uppercase' }}>
-                    {sent.label}
-                  </span>
-                  <p className="serif" style={{ fontSize: '17px', margin: '2px 0 0', color: 'var(--fg)' }}>
-                    “{sent.text}”
-                  </p>
-                </div>
-              ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <span style={{ fontSize: '12px', color: 'var(--mute)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Your sentences
+              </span>
+              {!isSaved && (
+                <span style={{ fontSize: '12px', color: 'var(--fg3)' }}>
+                  {sentenceProgress.count} of 3 written
+                </span>
+              )}
             </div>
+            {sentences.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
+                {sentences.map((sent, i) => (
+                  <div key={sent.label} style={{ borderTop: i > 0 ? '0.5px solid var(--line)' : 'none', paddingTop: i > 0 ? '8px' : 0 }}>
+                    <span style={{ fontSize: '12px', color: 'var(--mute)', fontWeight: 600, textTransform: 'uppercase' }}>
+                      {sent.label}
+                    </span>
+                    <p className="serif" style={{ fontSize: '17px', margin: '2px 0 0', color: 'var(--fg)' }}>
+                      “{sent.text}”
+                    </p>
+                    {i === 0 && sent.label === 'A fact' && comboSiblings.length > 0 && (
+                      <span style={{ fontSize: '12px', color: 'var(--acc2)', display: 'inline-block', marginTop: '4px' }}>
+                        Combo with {comboSiblings.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {!isSaved && onAddStage && sentenceProgress.nextMissingSlot && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => onAddStage(word, sentenceProgress.nextMissingSlot)}
+                style={{ marginTop: '12px', background: 'var(--accbg)', color: 'var(--acc2)', border: '1px solid rgba(124,136,255,0.3)' }}
+              >
+                + Add {slotLabels[sentenceProgress.nextMissingSlot]} sentence
+              </Button>
+            )}
           </div>
         )}
 

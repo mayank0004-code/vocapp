@@ -7,6 +7,7 @@ const {
   sanitizeHintSentence,
   hasForbiddenTargetLeak,
   containsTargetWord,
+  normalizeComparableSentence,
   countWords
 } = require('./keys');
 
@@ -556,6 +557,81 @@ function validateCraftExercise(parsed, pillar, tier, targetWord) {
   return { ok: false, reason: 'unsupported_or_mismatched_type' };
 }
 
+function validateComboEvaluation(parsed, requestedWords = [], originalSentence = '') {
+  const safeParsed = parsed && typeof parsed === 'object' ? parsed : {};
+  const rawEvals = Array.isArray(safeParsed.wordEvaluations) ? safeParsed.wordEvaluations : [];
+  const evalByKey = new Map();
+  for (const item of rawEvals) {
+    const k = String(item?.word || '').toLowerCase().trim();
+    if (k && !evalByKey.has(k)) evalByKey.set(k, item);
+  }
+
+  const wordEvaluations = requestedWords.map((req) => {
+    const key = String(req.word || '').toLowerCase().trim();
+    const present = Boolean(containsTargetWord(req.word, originalSentence));
+    const found = evalByKey.get(key);
+    if (!present) {
+      return {
+        word: req.word,
+        present: false,
+        isValid: false,
+        note: 'Not included in your sentence yet.'
+      };
+    }
+    if (!found) {
+      return {
+        word: req.word,
+        present: true,
+        isValid: false,
+        note: 'Could not verify this word.'
+      };
+    }
+    return {
+      word: req.word,
+      present: true,
+      isValid: Boolean(found.isValid),
+      note: sanitizeTextInput(found.note, 200)
+    };
+  });
+
+  const sentenceIsNatural = Boolean(safeParsed.sentenceIsNatural);
+  const allWordsValid = wordEvaluations.length > 0 && wordEvaluations.every((w) => w.isValid);
+  const failedPresentWords = wordEvaluations.filter((w) => w.present && !w.isValid);
+  const isClean = sentenceIsNatural && failedPresentWords.length === 0;
+
+  let habitKey = normalizeHabitKey(safeParsed.habitKey);
+  if (isClean) {
+    habitKey = '';
+  } else if (!habitKey) {
+    habitKey = 'other';
+  }
+
+  let reframedSentence = sanitizeTextInput(safeParsed.reframedSentence, 400);
+  if (reframedSentence) {
+    const origNorm = normalizeComparableSentence(originalSentence);
+    const refNorm = normalizeComparableSentence(reframedSentence);
+    const hasAllTargets = requestedWords.every((req) => containsTargetWord(req.word, reframedSentence));
+    if (!hasAllTargets || (origNorm && refNorm === origNorm)) {
+      reframedSentence = '';
+    }
+  }
+
+  return {
+    wordEvaluations,
+    sentenceIsNatural,
+    allWordsValid,
+    isClean,
+    feedback: sanitizeTextInput(safeParsed.feedback, 320),
+    structuralDiagnosis: isClean ? '' : sanitizeTextInput(safeParsed.structuralDiagnosis, 320),
+    habitAlert: isClean ? '' : sanitizeTextInput(safeParsed.habitAlert, 120),
+    ruleOfThumb: isClean ? '' : sanitizeTextInput(safeParsed.ruleOfThumb, 240),
+    coachHint: isClean ? '' : sanitizeTextInput(safeParsed.coachHint, 240),
+    habitKey,
+    reframedSentence,
+    errorTags: isClean ? [] : (Array.isArray(safeParsed.errorTags) ? cleanStringArray(safeParsed.errorTags, 5, 40) : [habitKey || 'other'])
+  };
+}
+
 module.exports = {
   isFallbackFingerprint,
   cleanStringArray,
@@ -565,5 +641,6 @@ module.exports = {
   validatePracticeHints,
   validateFlashcardEntry,
   validateClozeEntry,
-  validateCraftExercise
+  validateCraftExercise,
+  validateComboEvaluation
 };

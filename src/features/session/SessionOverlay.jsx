@@ -5,6 +5,8 @@ import {
   getDueWords,
   updateWordSRS,
   saveLearnedWord,
+  saveWordSentenceAddon,
+  stripDerivedWordFields,
   recordReviewResult,
   getUserEnglishLevel,
   getWordBankQuestions,
@@ -13,39 +15,53 @@ import {
 } from '../../services/db';
 import Recall from './steps/Recall';
 import Write from './steps/Write';
+import ComboWrite from './steps/ComboWrite';
 import Done from './steps/Done';
 import WordDetailPage from '../words/WordDetailPage';
+import { getDueAddonForReview } from '../words/wordStatus';
 import { useLayout } from '../../motion/useLayout';
 import { buildLocalQuestion, shuffleArray, nextReviewLabel } from './reviewQuestion';
 import { registerOpenSheet } from '../../ui/sheetState';
 import { EASE, springs } from '../../motion/springs';
 
-// Fields DataProvider derives for display only; never persist them.
-const DERIVED_FIELDS = ['expiresInDays', 'dueLabel'];
-
 export function SessionOverlay({
   isOpen = false,
-  mode = 'full', // 'full' | 'reviews' | 'practice-word' | 'weak'
+  mode = 'full', // 'full' | 'reviews' | 'practice-word' | 'weak' | 'combo-write' | 'stage-addon'
   targetWordData = null,
   weakWords = [],
+  preselectedWords = [],
+  targetSlot = null,
+  writeMode = null, // optional override: 'activate' | 'full' | 'stage-addon'
   onClose = () => {},
   onGoToWords = () => {}
 }) {
   const { currentUser, settings } = useData();
-  const { allWords = [], dueWords = [], loaded } = useWords() || {};
+  const { allWords = [], dueWords = [], activeSavedWords, savedWords = [], loaded } = useWords() || {};
   const { isLaptop, isTablet } = useLayout();
 
   const [stepIdx, setStepIdx] = useState(0);
   const [results, setResults] = useState([]);
   const [activeWordDetail, setActiveWordDetail] = useState(null);
-  // The review queue is snapshotted when the session opens (like the classic
-  // Review page), so live Firestore updates can't reshuffle it mid-session.
+  // The review queue is snapshotted when the session opens so live Firestore
+  // updates can't reshuffle it mid-session.
   const [queue, setQueue] = useState([]);
   const [queueLoading, setQueueLoading] = useState(true);
   const [question, setQuestion] = useState(null);
   const [writeDone, setWriteDone] = useState(0);
   const [writeFinished, setWriteFinished] = useState(false);
   const [inWeakRetry, setInWeakRetry] = useState(false);
+  const [correctRecallWords, setCorrectRecallWords] = useState([]);
+
+  // Seamless in-overlay continuations (Write 2 more now, Add next word, Combo next, Day 3/7 addon)
+  const [activeModeOverride, setActiveModeOverride] = useState(null);
+  const [activeTargetWordData, setActiveTargetWordData] = useState(null);
+  const [activePreselectedWords, setActivePreselectedWords] = useState(null);
+  const [activeStageAddon, setActiveStageAddon] = useState(null); // { wordData, slot }
+  const [inWriteMoreNow, setInWriteMoreNow] = useState(false);
+  const [runCounter, setRunCounter] = useState(0);
+  const hasActivatedWordRef = useRef(false);
+  const graduatedIdsRef = useRef(new Set());
+
   const bankIdRef = useRef(null);
   const [userLevel, setUserLevel] = useState(settings?.englishLevel || null);
   const userLevelRef = useRef(settings?.englishLevel || 1);
@@ -55,7 +71,52 @@ export function SessionOverlay({
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
 
-  const targetWord = targetWordData?.word || '';
+  const effectiveMode = activeModeOverride ?? mode;
+  const effectiveTargetWordData = activeTargetWordData ?? targetWordData;
+  const effectivePreselectedWords = activePreselectedWords ?? preselectedWords;
+  const effectiveTargetSlot = activeStageAddon?.slot ?? targetSlot;
+  const effectiveWriteMode = effectiveMode === 'stage-addon' || activeStageAddon
+    ? 'stage-addon'
+    : inWriteMoreNow
+    ? 'full'
+    : activeModeOverride
+    ? 'activate'
+    : (writeMode || 'activate');
+  const effectiveInitialStep = inWriteMoreNow ? 2 : 1;
+  const targetWord = effectiveTargetWordData?.word || '';
+
+  const activeQueuePool = activeSavedWords ?? savedWords ?? [];
+  const remainingQueueWords = useMemo(() => {
+    const graduated = graduatedIdsRef.current;
+    return activeQueuePool.filter(w => {
+      const key = String(w?.word || '').toLowerCase().trim();
+      return !graduated.has(w?.id) && !graduated.has(key);
+    });
+  }, [activeQueuePool, runCounter, results]);
+
+  const resetForNextRun = ({
+    nextMode,
+    nextWordData = null,
+    nextPreselected = [],
+    nextStageAddon = null,
+    nextWriteMoreNow = false
+  }) => {
+    setActiveModeOverride(nextMode);
+    setActiveTargetWordData(nextWordData);
+    setActivePreselectedWords(nextPreselected);
+    setActiveStageAddon(nextStageAddon);
+    setInWriteMoreNow(nextWriteMoreNow);
+    hasActivatedWordRef.current = Boolean(nextStageAddon || nextWriteMoreNow);
+    setQueue([]);
+    setQueueLoading(false);
+    setResults([]);
+    setStepIdx(0);
+    setWriteDone(0);
+    setWriteFinished(false);
+    setInWeakRetry(false);
+    setCorrectRecallWords([]);
+    setRunCounter(c => c + 1);
+  };
 
   // AppShell remounts the overlay for every open, so each session starts
   // from fresh state and a closing one keeps its content while it animates out.
@@ -100,12 +161,18 @@ export function SessionOverlay({
 
   const steps = useMemo(() => {
     const list = queue.map(w => ({ kind: 'recall', wordData: w }));
-    if ((mode === 'practice-word' || mode === 'full') && targetWord && !writeFinished) {
-      list.push({ kind: 'write', wordData: targetWordData });
+    if (effectiveMode === 'combo-write' && !writeFinished) {
+      list.push({ kind: 'combo-write' });
+    } else if (
+      (effectiveMode === 'practice-word' || effectiveMode === 'full' || effectiveMode === 'stage-addon') &&
+      targetWord &&
+      !writeFinished
+    ) {
+      list.push({ kind: 'write', wordData: effectiveTargetWordData });
     }
     list.push({ kind: 'done' });
     return list;
-  }, [queue, mode, targetWord, targetWordData, writeFinished]);
+  }, [queue, effectiveMode, targetWord, effectiveTargetWordData, writeFinished]);
 
   const currentStep = steps[stepIdx] || { kind: 'done' };
   const currentRecallWord = currentStep.kind === 'recall' ? currentStep.wordData : null;
@@ -153,23 +220,30 @@ export function SessionOverlay({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose, activeWordDetail]);
 
+  const writeStepWeight = useMemo(() => {
+    if (effectiveWriteMode === 'stage-addon' || effectiveWriteMode === 'activate') return 1;
+    return effectiveInitialStep === 2 ? 2 : 3;
+  }, [effectiveWriteMode, effectiveInitialStep]);
+
   // Calculate session weights
   const totalWeight = useMemo(() => {
     return steps.reduce((acc, s) => {
       if (s.kind === 'recall') return acc + 1;
-      if (s.kind === 'write') return acc + 3;
+      if (s.kind === 'combo-write') return acc + 1;
+      if (s.kind === 'write') return acc + writeStepWeight;
       return acc;
     }, 0);
-  }, [steps]);
+  }, [steps, writeStepWeight]);
 
   const completedWeight = useMemo(() => {
     const base = steps.slice(0, stepIdx).reduce((acc, s) => {
       if (s.kind === 'recall') return acc + 1;
-      if (s.kind === 'write') return acc + 3;
+      if (s.kind === 'combo-write') return acc + 1;
+      if (s.kind === 'write') return acc + writeStepWeight;
       return acc;
     }, 0);
-    return base + (currentStep.kind === 'write' ? writeDone : 0);
-  }, [steps, stepIdx, currentStep.kind, writeDone]);
+    return base + (currentStep.kind === 'write' || currentStep.kind === 'combo-write' ? writeDone : 0);
+  }, [steps, stepIdx, currentStep.kind, writeDone, writeStepWeight]);
 
   // Grading persists in the background, exactly like the classic Review page.
   const handleRecallGrade = (isCorrect, meta = {}) => {
@@ -184,6 +258,10 @@ export function SessionOverlay({
       ok: isCorrect
     }]);
 
+    if (isCorrect) {
+      setCorrectRecallWords(prev => [...prev, wordItem]);
+    }
+
     const uid = currentUser?.uid;
     if (!uid || !wordItem.id || inWeakRetry) return;
     updateWordSRS(uid, wordItem.id, isCorrect, wordItem.interval, { usedHint: Boolean(meta?.usedHint) }).catch(err => {
@@ -192,7 +270,6 @@ export function SessionOverlay({
     recordReviewResult(uid, isCorrect, userLevelRef.current).catch(err => {
       console.warn('Background recordReviewResult deferred:', err);
     });
-    // v2-only: feeds the Today card's daily ring (stats.today)
     recordTodayProgress(uid, 'review');
     if (bankIdRef.current) {
       updateQuestionBankResult(uid, bankIdRef.current, isCorrect).catch(err => {
@@ -203,20 +280,76 @@ export function SessionOverlay({
 
   const handleRecallNext = () => setStepIdx(prev => prev + 1);
 
-  const handleWriteComplete = async (sentences) => {
+  const handleWriteComplete = async (sentencePatch = {}) => {
+    const isAddonFlow = Boolean(
+      activeStageAddon ||
+      inWriteMoreNow ||
+      effectiveMode === 'stage-addon' ||
+      hasActivatedWordRef.current
+    );
     let savedOk = true;
-    if (currentUser?.uid && targetWordData?.word) {
-      const wordToSave = { ...targetWordData, ...sentences };
-      DERIVED_FIELDS.forEach(k => delete wordToSave[k]);
-      try {
-        await saveLearnedWord(currentUser.uid, wordToSave);
-        recordTodayProgress(currentUser.uid, 'word');
-      } catch (err) {
-        savedOk = false;
-        console.error('Failed to save learned word', err);
+
+    if (currentUser?.uid && effectiveTargetWordData?.word) {
+      if (isAddonFlow) {
+        try {
+          await saveWordSentenceAddon(
+            currentUser.uid,
+            effectiveTargetWordData.id || effectiveTargetWordData.word,
+            sentencePatch
+          );
+          setActiveTargetWordData(prev => ({ ...(prev || effectiveTargetWordData), ...sentencePatch }));
+        } catch (err) {
+          savedOk = false;
+          console.error('Failed to save sentence addon', err);
+        }
+      } else {
+        const wordToSave = { ...stripDerivedWordFields(effectiveTargetWordData), ...sentencePatch };
+        try {
+          await saveLearnedWord(currentUser.uid, wordToSave);
+          recordTodayProgress(currentUser.uid, 'word', 1);
+          hasActivatedWordRef.current = true;
+          if (effectiveTargetWordData.id) graduatedIdsRef.current.add(effectiveTargetWordData.id);
+          graduatedIdsRef.current.add(String(effectiveTargetWordData.word).toLowerCase().trim());
+          setActiveTargetWordData(prev => ({ ...(prev || effectiveTargetWordData), ...sentencePatch, status: 'learned' }));
+        } catch (err) {
+          savedOk = false;
+          console.error('Failed to save learned word', err);
+        }
       }
     }
-    setResults(prev => [...prev, { kind: 'write', word: targetWord, ok: savedOk }]);
+
+    setResults(prev => [
+      ...prev,
+      isAddonFlow
+        ? {
+            kind: 'addon',
+            word: targetWord,
+            slot: activeStageAddon?.slot || effectiveTargetSlot || null,
+            sentencesWritten: Object.keys(sentencePatch || {}).length,
+            ok: savedOk
+          }
+        : {
+            kind: 'write',
+            word: targetWord,
+            sentencesWritten: Object.keys(sentencePatch || {}).length,
+            ok: savedOk
+          }
+    ]);
+    setWriteDone(0);
+    setStepIdx(prev => prev + 1);
+  };
+
+  const handleComboComplete = ({ addedWords = [], addedIds = [], keptInQueueCount = 0, ok = true }) => {
+    if (ok) {
+      for (const id of addedIds) {
+        if (id) graduatedIdsRef.current.add(id);
+      }
+      for (const w of addedWords) {
+        const key = String(w || '').toLowerCase().trim();
+        if (key) graduatedIdsRef.current.add(key);
+      }
+    }
+    setResults(prev => [...prev, { kind: 'combo', addedWords, keptInQueueCount, ok }]);
     setWriteDone(0);
     setStepIdx(prev => prev + 1);
   };
@@ -234,11 +367,28 @@ export function SessionOverlay({
     setStepIdx(0);
   };
 
-  const modeTitle = mode === 'reviews'
+  const nextAddonOffer = useMemo(() => {
+    if (effectiveMode !== 'reviews' && effectiveMode !== 'full') return null;
+    for (const w of correctRecallWords) {
+      const slot = getDueAddonForReview(w);
+      if (slot) return { wordData: w, slot };
+    }
+    return null;
+  }, [effectiveMode, correctRecallWords]);
+
+  const comboResult = results.find(r => r.kind === 'combo');
+  const isAddonResult = results.some(r => r.kind === 'addon');
+  const isActivateWriteOnly = !isAddonResult && !inWriteMoreNow && effectiveWriteMode === 'activate' && results.some(r => r.kind === 'write' && r.ok !== false);
+
+  const modeTitle = effectiveMode === 'reviews'
     ? 'Reviews only'
-    : mode === 'practice-word'
-    ? 'Practice word'
-    : mode === 'weak'
+    : effectiveMode === 'practice-word'
+    ? (inWriteMoreNow ? 'Write 2 more' : 'Practice word')
+    : effectiveMode === 'combo-write'
+    ? 'Combo write'
+    : effectiveMode === 'stage-addon'
+    ? 'Add sentence'
+    : effectiveMode === 'weak'
     ? 'Weak words'
     : 'Today’s session';
 
@@ -363,8 +513,6 @@ export function SessionOverlay({
       <main
         style={{
           flex: 1,
-          // Lets this area shrink to the screen and scroll, instead of
-          // growing with its content and being cut off at the bottom.
           minHeight: 0,
           overscrollBehavior: 'contain',
           overflowY: 'auto',
@@ -379,11 +527,9 @@ export function SessionOverlay({
           </div>
         ) : (
         <>
-          {/* Steps are plain keyed elements with a CSS fade-in, so nothing can
-              hold up the next card. */}
           {currentStep.kind === 'recall' && (
             <div
-              key={`recall-${stepIdx}`}
+              key={`recall-${runCounter}-${stepIdx}`}
               className="step-enter"
               style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column' }}
             >
@@ -393,7 +539,7 @@ export function SessionOverlay({
                 question={(question?.word || '').toLowerCase() === (currentStep.wordData?.word || '').toLowerCase()
                   ? question
                   : buildLocalQuestion(currentStep.wordData)}
-                reviewIndex={stepIdx + 1}
+                reviewIndex={steps.slice(0, stepIdx + 1).filter(s => s.kind === 'recall').length}
                 totalReviews={steps.filter(s => s.kind === 'recall').length}
                 onGrade={handleRecallGrade}
                 onNext={handleRecallNext}
@@ -403,33 +549,91 @@ export function SessionOverlay({
 
           {currentStep.kind === 'write' && (
             <div
-              key={`write-${stepIdx}`}
+              key={`write-${runCounter}-${stepIdx}`}
               className="step-enter"
               style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column' }}
             >
               <Write
                 wordData={currentStep.wordData}
                 userLevel={userLevel}
+                writeMode={effectiveWriteMode}
+                initialStep={effectiveInitialStep}
+                targetSlot={effectiveTargetSlot}
                 onComplete={handleWriteComplete}
                 onProgress={setWriteDone}
-                onOpenDetails={() => setActiveWordDetail(allWords.find(item => item.word === targetWord.toLowerCase()) || targetWordData)}
+                onOpenDetails={() => setActiveWordDetail(allWords.find(item => item.word === targetWord.toLowerCase()) || effectiveTargetWordData)}
+              />
+            </div>
+          )}
+
+          {currentStep.kind === 'combo-write' && (
+            <div
+              key={`combo-${runCounter}-${stepIdx}`}
+              className="step-enter"
+              style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column' }}
+            >
+              <ComboWrite
+                availableWords={remainingQueueWords}
+                preselectedWords={effectivePreselectedWords}
+                userLevel={userLevel || 1}
+                graduatedIdsRef={graduatedIdsRef}
+                onComplete={handleComboComplete}
+                onProgress={setWriteDone}
               />
             </div>
           )}
 
           {currentStep.kind === 'done' && (
             <div
-              key="done"
+              key={`done-${runCounter}`}
               className="step-enter"
               style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column' }}
             >
               <Done
                 results={results}
-                mode={mode}
+                mode={effectiveMode}
                 targetWord={targetWord}
                 nextReview={nextReviewLabel(allWords)}
+                addedWords={comboResult?.addedWords || []}
+                keptInQueueCount={comboResult?.keptInQueueCount || 0}
+                isStageAddon={isAddonResult}
+                canWriteMoreNow={isActivateWriteOnly && Boolean(effectiveTargetWordData)}
+                nextAddonOffer={nextAddonOffer}
+                remainingQueueWords={remainingQueueWords}
                 onClose={onClose}
                 onReviewWeak={handleReviewWeak}
+                onWriteMoreNow={() => {
+                  if (!effectiveTargetWordData) return;
+                  resetForNextRun({
+                    nextMode: 'practice-word',
+                    nextWordData: effectiveTargetWordData,
+                    nextWriteMoreNow: true
+                  });
+                }}
+                onAddAddonSentence={(offer) => {
+                  if (!offer?.wordData || !offer?.slot) return;
+                  resetForNextRun({
+                    nextMode: 'stage-addon',
+                    nextWordData: offer.wordData,
+                    nextStageAddon: offer
+                  });
+                }}
+                onAddNextWord={() => {
+                  const next = remainingQueueWords[0];
+                  if (!next) return;
+                  resetForNextRun({
+                    nextMode: 'practice-word',
+                    nextWordData: next
+                  });
+                }}
+                onComboNext={() => {
+                  const picks = remainingQueueWords.slice(0, 3);
+                  if (picks.length < 2) return;
+                  resetForNextRun({
+                    nextMode: 'combo-write',
+                    nextPreselected: picks
+                  });
+                }}
                 onGoToWords={() => {
                   onClose();
                   onGoToWords();

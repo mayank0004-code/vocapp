@@ -64,7 +64,7 @@ export function BellPopover({
             transformOrigin: 'calc(100% - 18px) -6px'
           }}
           role="dialog"
-          aria-label="Expiring saved words"
+          aria-label="Words archiving soon"
         >
           <p style={{ margin: 0, fontSize: '15px', lineHeight: 1.4, color: 'var(--fg)' }}>
             {expiringWord ? (
@@ -72,18 +72,18 @@ export function BellPopover({
                 <em className="serif" style={{ fontSize: '17px', fontStyle: 'italic', fontWeight: 500, color: 'var(--fg)' }}>
                   {expiringWord.word}
                 </em>{' '}
-                {expiringWord.expiresInDays > 0
-                  ? `will be removed in ${expiringWord.expiresInDays} ${expiringWord.expiresInDays === 1 ? 'day' : 'days'}`
-                  : 'will be removed today'}{' '}
-                unless you practice it.
+                {expiringWord.daysUntilArchive > 0
+                  ? `moves to archive in ${expiringWord.daysUntilArchive} ${expiringWord.daysUntilArchive === 1 ? 'day' : 'days'}`
+                  : 'is ready to move to archive'}{' '}
+                if left untouched.
                 {expiringCount > 1 && (
                   <span style={{ display: 'block', marginTop: '6px', fontSize: '13px', color: 'var(--mute)' }}>
-                    {expiringCount - 1} more saved {expiringCount - 1 === 1 ? 'word expires' : 'words expire'} within 2 days.
+                    {expiringCount - 1} more saved {expiringCount - 1 === 1 ? 'word archives' : 'words archive'} within 2 days.
                   </span>
                 )}
               </>
             ) : (
-              'Nothing is about to expire. You’re all caught up.'
+              'Nothing is archiving soon. You’re all caught up.'
             )}
           </p>
 

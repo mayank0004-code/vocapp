@@ -24,7 +24,7 @@ export function TodayScreen({
 }) {
   const { activationKey } = useTabActivation(isActive);
   const { currentUser } = useData();
-  const { dueWords, savedWords } = useWords();
+  const { dueWords, savedWords, archivedWords = [] } = useWords();
   const { stats, todayPlan, currentStreak, highestStreak } = useStats();
   const displayStreak = currentStreak || 0;
   const { openMistakes, allMistakes } = useVault();
@@ -48,18 +48,17 @@ export function TodayScreen({
     });
   }, [todayDateKey]);
 
-  // Expiring word for bell indicator (any saved word expiring within 2 days)
+  // Words archiving within 2 days for bell indicator
   const expiringWords = useMemo(() => {
     return savedWords
-      .filter(w => typeof w.expiresInDays === 'number' && w.expiresInDays <= 2)
-      .sort((a, b) => a.expiresInDays - b.expiresInDays);
+      .filter(w => typeof w.daysUntilArchive === 'number' && w.daysUntilArchive <= 2)
+      .sort((a, b) => a.daysUntilArchive - b.daysUntilArchive);
   }, [savedWords]);
   const expiringWord = expiringWords[0] || null;
 
-  // Writing practice in the daily session uses the oldest saved-for-later word,
-  // the same pending list the classic Today page practices from.
+  // Writing practice in the daily session uses the oldest active queued word
   const targetWordData = useMemo(() => {
-    return [...savedWords].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0] || null;
+    return [...savedWords].sort((a, b) => (a.queueStart || a.createdAt || 0) - (b.queueStart || b.createdAt || 0))[0] || null;
   }, [savedWords]);
   const targetWord = targetWordData?.word || '';
 
@@ -84,7 +83,8 @@ export function TodayScreen({
       props: {
         word,
         backLabel: 'Today',
-        onPractice: (w) => onStartSession('practice-word', { wordData: w })
+        onPractice: (w) => onStartSession('practice-word', { wordData: w }),
+        onAddStage: (w, slot) => onStartSession('stage-addon', { wordData: w, targetSlot: slot })
       },
       hideTab: false
     });
@@ -300,7 +300,12 @@ export function TodayScreen({
               itemsDone={todayPlan?.itemsDone || 0}
               totalItems={todayPlan?.totalItems || 0}
               reviewsDone={todayPlan?.reviewsDone || 0}
-              wordWritten={!!todayPlan?.wordWritten}
+              wordsAddedToday={todayPlan?.wordsAddedToday || 0}
+              wordsRemainingToday={todayPlan?.wordsRemainingToday || 0}
+              newWordTarget={todayPlan?.newWordTarget || 0}
+              dailyGoal={todayPlan?.dailyGoal || 3}
+              queueDaysEstimate={todayPlan?.queueDaysEstimate || 0}
+              activeQueueCount={savedWords.length}
               streak={displayStreak}
               highestStreak={highestStreak}
               activeDates={stats?.activeDates || []}
@@ -308,11 +313,14 @@ export function TodayScreen({
               onStartSession={() => onStartSession('full', { wordData: targetWordData })}
               onOnlyReviews={() => onStartSession('reviews', {})}
               onOnlyDrills={() => onStartSession('drills', {})}
+              onComboWrite={() => onStartSession('combo-write', { preselectedWords: savedWords.slice(0, 3) })}
             />
 
             <SavedList
               savedWords={savedWords}
+              archivedWords={archivedWords}
               onPractice={(item) => onStartSession('practice-word', { wordData: item })}
+              onComboWrite={(pre) => onStartSession('combo-write', { preselectedWords: pre })}
               onOpenWord={(item) => handleOpenWord(item)}
             />
           </div>
@@ -361,9 +369,14 @@ export function TodayScreen({
             drillsRemaining={drillsRemaining}
             tuneUpLabel={tuneUpPillar?.label || 'Flow'}
             itemsDone={todayPlan?.itemsDone || 0}
-              totalItems={todayPlan?.totalItems || 0}
-              reviewsDone={todayPlan?.reviewsDone || 0}
-              wordWritten={!!todayPlan?.wordWritten}
+            totalItems={todayPlan?.totalItems || 0}
+            reviewsDone={todayPlan?.reviewsDone || 0}
+            wordsAddedToday={todayPlan?.wordsAddedToday || 0}
+            wordsRemainingToday={todayPlan?.wordsRemainingToday || 0}
+            newWordTarget={todayPlan?.newWordTarget || 0}
+            dailyGoal={todayPlan?.dailyGoal || 3}
+            queueDaysEstimate={todayPlan?.queueDaysEstimate || 0}
+            activeQueueCount={savedWords.length}
             streak={displayStreak}
             highestStreak={highestStreak}
             activeDates={stats?.activeDates || []}
@@ -371,12 +384,15 @@ export function TodayScreen({
             onStartSession={() => onStartSession('full', { wordData: targetWordData })}
             onOnlyReviews={() => onStartSession('reviews', {})}
             onOnlyDrills={() => onStartSession('drills', {})}
+            onComboWrite={() => onStartSession('combo-write', { preselectedWords: savedWords.slice(0, 3) })}
           />
 
-          {/* 4. Saved for Later Shelf (7-Day Expiry) */}
+          {/* 4. Saved for Later Shelf (14-Day Soft Archive) */}
           <SavedList
             savedWords={savedWords}
+            archivedWords={archivedWords}
             onPractice={(item) => onStartSession('practice-word', { wordData: item })}
+            onComboWrite={(pre) => onStartSession('combo-write', { preselectedWords: pre })}
             onOpenWord={(item) => handleOpenWord(item)}
           />
         </div>

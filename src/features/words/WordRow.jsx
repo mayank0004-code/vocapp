@@ -18,7 +18,7 @@ export function WordRow({
   const strength = getWordStrength(word);
   const isDue = !isSaved && isWordDue(word);
   const statusLabel = isSaved ? savedLabel(word) : nextReviewLabel(word.nextReviewDate);
-  const isHot = isDue || (isSaved && statusLabel.startsWith('Expires'));
+  const isHot = isDue || (isSaved && (statusLabel.startsWith('Archives') || statusLabel.startsWith('Expires')));
 
   return (
     <m.div

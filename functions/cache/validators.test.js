@@ -7,7 +7,8 @@ const {
   validatePracticeHints,
   validateFlashcardEntry,
   validateClozeEntry,
-  validateCraftExercise
+  validateCraftExercise,
+  validateComboEvaluation
 } = require('./validators');
 
 test('validateDictionaryEntry enforces strict allowlist and strips PII/extra fields', () => {
@@ -218,4 +219,64 @@ test('validateCraftExercise mirrors craft.js parity and blocks fallbacks', () =>
   }, 'punctuation', 1, 'resilient');
   assert.equal(withMeaning.ok, true);
   assert.equal(withMeaning.payload.meaningInSentence, 'Here, "resilient" means able to withstand setbacks.');
+});
+
+test('validateComboEvaluation enforces deterministic presence, habit clamping, and reframedSentence guards', () => {
+  const requested = [
+    { word: 'prudent', definition: 'wise and careful' },
+    { word: 'resilient', definition: 'able to recover quickly' },
+    { word: 'candid', definition: 'truthful and straightforward' }
+  ];
+
+  // Deterministic presence overrides hallucinated AI "isValid: true" for missing word
+  // and recovers a dropped word evaluation entry.
+  const partial = validateComboEvaluation({
+    wordEvaluations: [
+      { word: 'prudent', isValid: true, note: 'Natural choice.' },
+      { word: 'candid', isValid: true, note: 'AI hallucinated this.' }
+      // "resilient" dropped by AI
+    ],
+    sentenceIsNatural: true,
+    habitKey: 'made-up-habit',
+    reframedSentence: 'Only prudent planners stay calm.' // misses resilient & candid -> cleared
+  }, requested, 'A prudent leader stays resilient through every setback.');
+
+  const byWord = Object.fromEntries(partial.wordEvaluations.map((w) => [w.word, w]));
+  assert.equal(byWord.prudent.present, true);
+  assert.equal(byWord.prudent.isValid, true);
+  assert.equal(byWord.resilient.present, true);
+  assert.equal(byWord.resilient.isValid, false);
+  assert.equal(byWord.candid.present, false);
+  assert.equal(byWord.candid.isValid, false);
+  assert.equal(partial.allWordsValid, false);
+  assert.equal(partial.isClean, false);
+  assert.equal(partial.habitKey, 'other');
+  assert.equal(partial.reframedSentence, '');
+
+  // Verbatim echo reframedSentence is cleared even when all words are present
+  const echo = validateComboEvaluation({
+    wordEvaluations: [
+      { word: 'prudent', isValid: true, note: 'Good.' },
+      { word: 'resilient', isValid: true, note: 'Good.' }
+    ],
+    sentenceIsNatural: true,
+    reframedSentence: 'A prudent leader stays resilient!'
+  }, requested.slice(0, 2), 'a prudent leader stays resilient.');
+  assert.equal(echo.isClean, true);
+  assert.equal(echo.allWordsValid, true);
+  assert.equal(echo.habitKey, '');
+  assert.equal(echo.reframedSentence, '');
+
+  // Valid reframedSentence containing all target words is preserved
+  const improved = validateComboEvaluation({
+    wordEvaluations: [
+      { word: 'prudent', isValid: true, note: 'Fine.' },
+      { word: 'resilient', isValid: false, note: 'Awkward form.' }
+    ],
+    sentenceIsNatural: false,
+    habitKey: 'literal-collocation',
+    reframedSentence: 'A prudent leader stays resilient during crises.'
+  }, requested.slice(0, 2), 'A prudent leader stays resiliently during crises.');
+  assert.equal(improved.habitKey, 'literal-collocation');
+  assert.equal(improved.reframedSentence, 'A prudent leader stays resilient during crises.');
 });

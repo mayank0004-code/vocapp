@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import StoriesViewer from './StoriesViewer';
-import { formatWhen, expiryPhrase } from './when';
+import { formatWhen, archivePhrase } from './when';
 import { safeStr } from '../words/wordFormat';
 import { isRehabilitableMistake } from '../practice/craft';
 
@@ -47,24 +47,24 @@ export function Stories({
   // Build dynamic story items
   const stories = [];
 
-  // 1. Saved word closest to expiring (oldest createdAt)
+  // 1. Saved word closest to archiving (oldest queueStart)
   const hotSaved = [...savedWords].sort(
-    (a, b) => (a.expiresInDays ?? 99) - (b.expiresInDays ?? 99) || (a.createdAt || 0) - (b.createdAt || 0)
+    (a, b) => (a.daysUntilArchive ?? 99) - (b.daysUntilArchive ?? 99) || (a.queueStart || a.createdAt || 0) - (b.queueStart || b.createdAt || 0)
   )[0];
   if (hotSaved) {
     const savedWhen = formatWhen(hotSaved.createdAt);
-    const expiring = typeof hotSaved.expiresInDays === 'number' && hotSaved.expiresInDays <= 2;
+    const archiving = typeof hotSaved.daysUntilArchive === 'number' && hotSaved.daysUntilArchive <= 2;
     stories.push({
       id: `saved-${hotSaved.word}`,
       label: hotSaved.word,
-      kind: expiring
-        ? `Saved · ${expiryPhrase(hotSaved.expiresInDays)}`
+      kind: archiving
+        ? `Saved · ${archivePhrase(hotSaved.daysUntilArchive)}`
         : savedWhen ? `Saved ${savedWhen}` : 'Saved for later',
       when: savedWhen ? `saved ${savedWhen}` : '',
       title: hotSaved.word,
       definition: safeStr(hotSaved.definition || hotSaved.short),
       example: safeStr(hotSaved.example),
-      cta: 'Practice now · 3 sentences',
+      cta: 'Practice now · 1 sentence',
       actionType: 'practice-word',
       data: hotSaved
     });

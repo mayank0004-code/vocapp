@@ -34,7 +34,8 @@ export function DataProvider({ currentUser, children }) {
     timingMode: 'smart',
     customTime: '18:00',
     englishLevel: 1,
-    autoAdjustLevel: true
+    autoAdjustLevel: true,
+    dailyNewWordGoal: 3
   });
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
@@ -153,7 +154,9 @@ export function DataProvider({ currentUser, children }) {
   // Derived Selectors
   const selectors = useMemo(() => {
     const now = Date.now();
-    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const ARCHIVE_MS = 14 * DAY_MS;
+    const WARN_DAYS = 2;
 
     // Due words (interval-based SRS)
     const dueWords = words.filter(w =>
@@ -162,17 +165,36 @@ export function DataProvider({ currentUser, children }) {
       w.nextReviewDate <= now
     );
 
-    // Saved words with calculated expiry
-    const savedWords = pendingWords.map(w => {
-      const age = now - (w.createdAt || now);
-      const remainingMs = Math.max(0, SEVEN_DAYS_MS - age);
-      const remainingDays = Math.ceil(remainingMs / (24 * 60 * 60 * 1000));
+    // Soft-archive partition (never auto-deleted): Active Queue (<=14d) vs Archived (>14d)
+    const annotatedPending = pendingWords.map(w => {
+      const queueStart = Math.max(w.restoredAt || 0, w.createdAt || 0) || now;
+      const ageMs = Math.max(0, now - queueStart);
+      const isArchived = ageMs >= ARCHIVE_MS;
+      const daysUntilArchive = isArchived ? 0 : Math.ceil((ARCHIVE_MS - ageMs) / DAY_MS);
+      const isArchivingSoon = !isArchived && daysUntilArchive <= WARN_DAYS;
       return {
         ...w,
-        expiresInDays: remainingDays,
-        dueLabel: remainingDays <= 2 ? `Expires in ${remainingDays}d` : `Saved ${Math.floor(age / (24 * 60 * 60 * 1000))}d ago`
+        queueStart,
+        isArchived,
+        daysUntilArchive,
+        isArchivingSoon,
+        // Legacy display alias kept during transition
+        dueLabel: isArchived
+          ? 'Archived'
+          : isArchivingSoon
+          ? `Archives in ${daysUntilArchive}d`
+          : `Saved ${Math.floor(ageMs / DAY_MS)}d ago`
       };
     });
+
+    const activeSavedWords = annotatedPending
+      .filter(w => !w.isArchived)
+      .sort((a, b) => a.queueStart - b.queueStart);
+    const archivedWords = annotatedPending
+      .filter(w => w.isArchived)
+      .sort((a, b) => b.queueStart - a.queueStart);
+    const allPendingWords = [...activeSavedWords, ...archivedWords];
+    const savedWords = activeSavedWords;
 
     // Mastered words (only words that have breached the 21 days due mark)
     const masteredWords = words.filter(w => typeof w.interval === 'number' && w.interval >= 21);
@@ -195,21 +217,28 @@ export function DataProvider({ currentUser, children }) {
     const totalCraftSolved = (craft.grammar?.solved || 0) + (craft.flow?.solved || 0) + (craft.context?.solved || 0) + (craft.punctuation?.solved || 0);
     const craftLevelInfo = calcCraftLevel(totalCraftXp, combinedTiers);
 
-    // Today's plan, built from what is actually on the user's plate:
-    // every review due today, 3 sentences for a saved word (if there is one),
-    // and the daily tune-up drills. Nothing here is a fixed number.
+    // Calm daily plan: due reviews, capped daily new-word intake (1 sentence each or Combo Write),
+    // and daily tune-up drills. Never treats the full 50+ backlog as owed today.
     const DRILL_GOAL = 2;
     const todayStr = dayKey;
     const isToday = stats.today?.date === todayStr;
-    const reviewsDone = isToday ? (stats.today.reviewsDone || 0) : 0;
-    const drillsDone = isToday ? (stats.today.drillsDone || 0) : 0;
-    const wordWritten = isToday ? !!stats.today.wordWritten : false;
+    const reviewsDone = isToday ? (stats.today?.reviewsDone || 0) : 0;
+    const drillsDone = isToday ? (stats.today?.drillsDone || 0) : 0;
+    const wordsAddedToday = isToday
+      ? (typeof stats.today?.wordsAdded === 'number' ? stats.today.wordsAdded : (stats.today?.wordWritten ? 1 : 0))
+      : 0;
+    const wordWritten = wordsAddedToday > 0;
+
+    const dailyGoal = [1, 2, 3, 5].includes(settings?.dailyNewWordGoal) ? settings.dailyNewWordGoal : 3;
+    const newWordTarget = Math.min(dailyGoal, wordsAddedToday + activeSavedWords.length);
+    const wordsRemainingToday = Math.max(0, newWordTarget - wordsAddedToday);
+    const queueDaysEstimate = activeSavedWords.length > 0 ? Math.ceil(activeSavedWords.length / dailyGoal) : 0;
 
     const reviewsLeft = dueWords.length;
-    const writingPlanned = wordWritten || savedWords.length > 0;
+    const writingPlanned = newWordTarget > 0;
     const drillsCounted = Math.min(drillsDone, DRILL_GOAL);
-    const totalItems = reviewsDone + reviewsLeft + (writingPlanned ? 3 : 0) + DRILL_GOAL;
-    const itemsDone = reviewsDone + (wordWritten ? 3 : 0) + drillsCounted;
+    const totalItems = reviewsDone + reviewsLeft + newWordTarget + DRILL_GOAL;
+    const itemsDone = reviewsDone + Math.min(wordsAddedToday, newWordTarget) + drillsCounted;
 
     const todayPlan = {
       date: todayStr,
@@ -218,6 +247,11 @@ export function DataProvider({ currentUser, children }) {
       drillsDone,
       drillGoal: DRILL_GOAL,
       drillsRemaining: DRILL_GOAL - drillsCounted,
+      dailyGoal,
+      wordsAddedToday,
+      newWordTarget,
+      wordsRemainingToday,
+      queueDaysEstimate,
       wordWritten,
       writingPlanned,
       itemsDone,
@@ -228,6 +262,9 @@ export function DataProvider({ currentUser, children }) {
     return {
       dueWords,
       savedWords,
+      activeSavedWords,
+      archivedWords,
+      allPendingWords,
       masteredWords,
       learningWords,
       openMistakes,
@@ -238,12 +275,21 @@ export function DataProvider({ currentUser, children }) {
       craftLevelInfo,
       todayPlan
     };
-  }, [words, pendingWords, stats, craft, vault, dayKey]);
+  }, [words, pendingWords, stats, craft, vault, settings?.dailyNewWordGoal, dayKey]);
 
   const updateSettingsHandler = async (newSettings) => {
     if (!currentUser?.uid) return;
-    setSettings(prev => ({ ...prev, ...newSettings }));
-    await saveUserSettings(currentUser.uid, newSettings);
+    let previous = null;
+    setSettings(prev => {
+      previous = prev;
+      return { ...prev, ...newSettings };
+    });
+    try {
+      await saveUserSettings(currentUser.uid, newSettings);
+    } catch (err) {
+      if (previous) setSettings(previous);
+      throw err;
+    }
   };
 
   const contextValue = {
@@ -295,8 +341,30 @@ export function useData() {
 }
 
 export function useWords() {
-  const { words, dueWords, savedWords, masteredWords, learningWords, loading, loaded } = useData();
-  return { allWords: words, dueWords, savedWords, masteredWords, learningWords, loading, loaded };
+  const {
+    words,
+    dueWords,
+    savedWords,
+    activeSavedWords,
+    archivedWords,
+    allPendingWords,
+    masteredWords,
+    learningWords,
+    loading,
+    loaded
+  } = useData();
+  return {
+    allWords: words,
+    dueWords,
+    savedWords,
+    activeSavedWords: activeSavedWords || savedWords,
+    archivedWords: archivedWords || [],
+    allPendingWords: allPendingWords || savedWords,
+    masteredWords,
+    learningWords,
+    loading,
+    loaded
+  };
 }
 
 export function useStats() {

@@ -22,18 +22,19 @@ function getStrengthBars(interval) {
   return 4; // 14 and up
 }
 
-/* ── Pending Expiry Helper ───────────────────────────────── */
-function checkPendingExpiry(createdAt, now = Date.now()) {
-  const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
-  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-  const age = now - createdAt;
+/* ── Pending 14-Day Soft Archive Helper ──────────────────── */
+function checkPendingArchive(createdAt, now = Date.now(), restoredAt = 0) {
+  const TWELVE_DAYS_MS = 12 * 24 * 60 * 60 * 1000;
+  const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+  const queueStart = Math.max(restoredAt || 0, createdAt || 0) || now;
+  const age = now - queueStart;
 
-  if (age > SEVEN_DAYS_MS) {
-    return { status: 'expired', isExpiringSoon: true, isDeleted: true };
+  if (age >= FOURTEEN_DAYS_MS) {
+    return { status: 'archived', isArchivingSoon: false, isDeleted: false };
   }
   return {
     status: 'active',
-    isExpiringSoon: age > FIVE_DAYS_MS,
+    isArchivingSoon: age >= TWELVE_DAYS_MS,
     isDeleted: false
   };
 }
@@ -169,28 +170,35 @@ describe('Phase 0 Safety Harness: Core Business Logic', () => {
     });
   });
 
-  describe('Pending Word Expiry (5-day warning, 7-day auto-delete)', () => {
+  describe('Pending Word 14-Day Soft Archive (never auto-deletes)', () => {
     const now = 1700000000000;
     const ONE_DAY = 24 * 60 * 60 * 1000;
 
-    it('keeps word active and not expiring when saved 2 days ago', () => {
-      const res = checkPendingExpiry(now - 2 * ONE_DAY, now);
+    it('keeps word active and not archiving when saved 2 days ago', () => {
+      const res = checkPendingArchive(now - 2 * ONE_DAY, now);
       expect(res.status).toBe('active');
-      expect(res.isExpiringSoon).toBe(false);
+      expect(res.isArchivingSoon).toBe(false);
       expect(res.isDeleted).toBe(false);
     });
 
-    it('marks word as expiring soon when saved 6 days ago', () => {
-      const res = checkPendingExpiry(now - 6 * ONE_DAY, now);
+    it('marks word as archiving soon when saved 13 days ago', () => {
+      const res = checkPendingArchive(now - 13 * ONE_DAY, now);
       expect(res.status).toBe('active');
-      expect(res.isExpiringSoon).toBe(true);
+      expect(res.isArchivingSoon).toBe(true);
       expect(res.isDeleted).toBe(false);
     });
 
-    it('marks word as expired/deleted when older than 7 days', () => {
-      const res = checkPendingExpiry(now - 8 * ONE_DAY, now);
-      expect(res.status).toBe('expired');
-      expect(res.isDeleted).toBe(true);
+    it('softly archives (never deletes) when untouched for 14+ days', () => {
+      const res = checkPendingArchive(now - 15 * ONE_DAY, now);
+      expect(res.status).toBe('archived');
+      expect(res.isDeleted).toBe(false);
+    });
+
+    it('restarts the 14-day clock when restoredAt is newer than createdAt', () => {
+      const res = checkPendingArchive(now - 20 * ONE_DAY, now, now - 1 * ONE_DAY);
+      expect(res.status).toBe('active');
+      expect(res.isArchivingSoon).toBe(false);
+      expect(res.isDeleted).toBe(false);
     });
   });
 

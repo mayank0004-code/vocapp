@@ -22,6 +22,7 @@ vi.mock('firebase/firestore', () => ({
   query: vi.fn(),
   where: vi.fn(),
   deleteDoc: vi.fn(),
+  writeBatch: vi.fn(),
   increment: vi.fn(n => n),
   addDoc: vi.fn(),
   orderBy: vi.fn(),
@@ -44,5 +45,29 @@ describe('recordTodayProgress serialization', () => {
       recordTodayProgress('u1', 'review'),
     ]);
     expect(storedStats.today?.reviewsDone).toBe(3);
+  });
+
+  it('accumulates concurrent word additions with count parameter', async () => {
+    await Promise.all([
+      recordTodayProgress('u1', 'word', 3),
+      recordTodayProgress('u1', 'word', 1),
+    ]);
+    expect(storedStats.today?.wordsAdded).toBe(4);
+    expect(storedStats.today?.wordWritten).toBe(true);
+  });
+
+  it('migrates legacy wordWritten: true to 1 + count without losing progress', async () => {
+    const today = new Date();
+    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    storedStats = {
+      today: {
+        date: todayStr,
+        reviewsDone: 2,
+        wordWritten: true,
+      },
+    };
+    await recordTodayProgress('u1', 'word', 1);
+    expect(storedStats.today?.wordsAdded).toBe(2);
+    expect(storedStats.today?.wordWritten).toBe(true);
   });
 });

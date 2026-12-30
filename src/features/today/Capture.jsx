@@ -5,7 +5,7 @@ import ReportIssueButton from '../../ui/ReportIssueButton';
 import { showToast } from '../../ui/Toast';
 import { triggerHaptic } from '../../motion/haptics';
 import { fetchWordBreakdown, prefetchPracticeHints } from '../../services/ai';
-import { savePendingWord, checkWordExists, getUserEnglishLevel } from '../../services/db';
+import { savePendingWord, restoreArchivedWord, checkWordExists, getUserEnglishLevel } from '../../services/db';
 import { useData, useWords } from '../../data/DataProvider';
 import { safeStr, toCollocations, toCommonMistakes, renderMistake } from '../words/wordFormat';
 import { findExactWord, findRelatedWord, sampleDictionaryPool } from '../words/wordFamily';
@@ -25,13 +25,15 @@ export function Capture({
   onOpenInWords = () => {}
 }) {
   const { currentUser, settings } = useData();
-  const { allWords = [], savedWords = [], loaded } = useWords() || {};
+  const { allWords = [], savedWords = [], archivedWords = [], allPendingWords = [], loaded } = useWords() || {};
+  const pendingPool = allPendingWords.length > 0 ? allPendingWords : [...savedWords, ...archivedWords];
 
   const [inputWord, setInputWord] = useState('');
   const [contextInput, setContextInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [searchMsg, setSearchMsg] = useState(null); // { type: 'error' | 'info', text }
   const [relatedMatch, setRelatedMatch] = useState(null);
+  const [archivedMatch, setArchivedMatch] = useState(null);
   const [overriddenWord, setOverriddenWord] = useState('');
   const [sheetRelatedMatch, setSheetRelatedMatch] = useState(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -43,7 +45,7 @@ export function Capture({
     if (!w) return false;
     const key = w.trim().toLowerCase();
     if (loaded) {
-      return !!findExactWord(key, [...allWords, ...savedWords]);
+      return !!findExactWord(key, [...allWords, ...pendingPool]);
     }
     return checkWordExists(currentUser.uid, key);
   };
@@ -72,8 +74,25 @@ export function Capture({
     triggerHaptic('light');
     try {
       const typed = inputWord.trim();
-      const existingPool = [...allWords, ...savedWords];
-      // Fast duplicate check (instant when data is loaded, falls back to server if not)
+      const existingPool = [...allWords, ...pendingPool];
+      // Check learned words first, then archived words (1-tap Restore), then active queue.
+      if (loaded) {
+        if (findExactWord(typed, allWords)) {
+          setArchivedMatch(null);
+          setRelatedMatch(null);
+          triggerHaptic('error');
+          setSearchMsg({ type: 'error', text: `"${typed}" is already in your words.` });
+          return;
+        }
+        const archivedExact = findExactWord(typed, archivedWords);
+        if (archivedExact) {
+          setRelatedMatch(null);
+          setArchivedMatch(archivedExact);
+          setSearchMsg(null);
+          return;
+        }
+      }
+      setArchivedMatch(null);
       const exists = await isWordKnown(typed);
       if (seq !== lookupSeqRef.current) return;
       if (exists) {
@@ -158,6 +177,7 @@ export function Capture({
     setInputWord('');
     setContextInput('');
     setRelatedMatch(null);
+    setArchivedMatch(null);
     setOverriddenWord('');
     setSheetRelatedMatch(null);
   };
@@ -177,7 +197,7 @@ export function Capture({
     resetCapture();
     setSearchMsg(null);
     triggerHaptic('success');
-    showToast(<span>Saved <em className="serif">{saved}</em> for 7 days</span>);
+    showToast(<span>Saved <em className="serif">{saved}</em> to your queue</span>);
   };
 
   const handlePracticeNow = () => {
@@ -301,6 +321,57 @@ export function Capture({
             }}
           >
             {searchMsg.text}
+          </div>
+        )}
+
+        {archivedMatch && (
+          <div
+            role="status"
+            style={{
+              marginTop: '10px',
+              padding: '12px 14px',
+              borderRadius: '14px',
+              fontSize: '13.5px',
+              lineHeight: 1.45,
+              background: 'var(--orgbg)',
+              color: 'var(--fg)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              flexWrap: 'wrap'
+            }}
+          >
+            <span>
+              <strong style={{ color: 'var(--org2)' }}>{archivedMatch.word}</strong> is in your Archive — restore it to your queue?
+            </span>
+            <button
+              type="button"
+              className="press"
+              onClick={() => {
+                const target = archivedMatch;
+                const docId = target.id || String(target.word || '').toLowerCase();
+                restoreArchivedWord(currentUser.uid, docId)
+                  .then(() => {
+                    triggerHaptic('success');
+                    showToast(<span>Restored <em className="serif">{target.word}</em> to your queue</span>);
+                  })
+                  .catch(() => showToast(<span>Couldn’t restore <em className="serif">{target.word}</em>.</span>));
+                resetCapture();
+              }}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '8px',
+                fontSize: '13px',
+                fontWeight: 600,
+                background: 'var(--acc)',
+                color: '#fff',
+                border: 'none',
+                cursor: 'pointer'
+              }}
+            >
+              Restore
+            </button>
           </div>
         )}
 
@@ -617,7 +688,7 @@ export function Capture({
               }}
             >
               <Button variant="pri" onClick={handlePracticeNow}>
-                Practice now · 3 sentences
+                Practice now · 1 sentence
               </Button>
               <Button variant="grey" onClick={handleSaveForLater}>
                 Save for later

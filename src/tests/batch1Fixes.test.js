@@ -54,6 +54,7 @@ vi.mock('firebase/firestore', () => ({
   query: vi.fn(),
   where: vi.fn(),
   deleteDoc: vi.fn(),
+  writeBatch: vi.fn(),
   increment: vi.fn((n) => ({ __inc: n })),
   addDoc: vi.fn(),
   orderBy: vi.fn(),

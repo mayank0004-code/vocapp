@@ -25,6 +25,17 @@ export const evaluateSentence = async (word, sentenceType, sentence, mistakePatt
   }
 };
 
+export const evaluateComboSentence = async (words, sentence, mistakePatterns = '', userLevel = 1, isRevision = false, diagnosedHabit = '') => {
+  try {
+    const evaluate = httpsCallable(functions, 'evaluateComboSentence', { timeout: 45000 });
+    const result = await evaluate({ words, sentence, mistakePatterns, userLevel, isRevision, diagnosedHabit });
+    return result.data;
+  } catch (error) {
+    console.error("Error calling evaluateComboSentence:", error);
+    throw error;
+  }
+};
+
 export const evaluateQuizAnswer = async (targetWord, sentence, guess, userLevel = 1) => {
   try {
     const evaluateQuiz = httpsCallable(functions, 'evaluateQuizAnswer', { timeout: 30000 });

@@ -291,6 +291,16 @@ function matchesWordToken(targetWord, text) {
   return false;
 }
 
+/**
+ * Strict target-word check for Write & Combo Write flows.
+ * Unlike matchesWordToken (which returns true on empty targets as a legacy T3
+ * safeguard), this always returns false when targetWord or text is empty.
+ */
+export function matchesTargetWord(targetWord, text) {
+  if (!targetWord || !String(targetWord).trim() || !text) return false;
+  return matchesWordToken(targetWord, text);
+}
+
 export function hasExerciseTargetWord(targetWord, text, exercise = null) {
   if (!targetWord) return true;
   if (!text) return false;

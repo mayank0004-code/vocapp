@@ -10,6 +10,19 @@ vi.mock('../../services/db', () => ({
   updateWordSRS: vi.fn(async () => {}),
   getNextSRSInterval: vi.fn((interval, isCorrect) => (isCorrect ? (interval === 1 ? 3 : 7) : 1)),
   saveLearnedWord: vi.fn(async () => {}),
+  saveWordSentenceAddon: vi.fn(async () => {}),
+  saveComboLearnedWords: vi.fn(async () => {}),
+  restoreArchivedWord: vi.fn(async () => {}),
+  stripDerivedWordFields: vi.fn((w) => {
+    const copy = { ...(w || {}) };
+    delete copy.expiresInDays;
+    delete copy.daysUntilArchive;
+    delete copy.isArchived;
+    delete copy.isArchivingSoon;
+    delete copy.queueStart;
+    delete copy.dueLabel;
+    return copy;
+  }),
   recordReviewResult: vi.fn(async () => {}),
   getUserEnglishLevel: vi.fn(async () => ({ level: 1 })),
   getWordBankQuestions: vi.fn(async () => []),
@@ -22,6 +35,15 @@ vi.mock('../../services/db', () => ({
 }));
 vi.mock('../../services/ai', () => ({
   evaluateSentence: vi.fn(async () => ({ isCorrect: true, feedback: 'Well phrased!', errorTags: [] })),
+  evaluateComboSentence: vi.fn(async () => ({
+    wordEvaluations: [],
+    sentenceIsNatural: true,
+    allWordsValid: true,
+    isClean: true,
+    isRevisionSuccess: false,
+    feedback: 'Smooth combo!',
+    errorTags: [],
+  })),
   generatePracticeHints: vi.fn(async () => null),
   getPrefetchedPracticeHints: vi.fn(() => null),
   reportCachedItem: vi.fn(async () => ({ recorded: true, duplicate: false, status: 'active', flagCount: 1 })),
@@ -31,7 +53,7 @@ const user = { uid: 'u1' };
 const none = [];
 vi.mock('../../data/DataProvider', () => ({
   useData: () => ({ currentUser: user, craft: {} }),
-  useWords: () => ({ allWords: none, dueWords: none }),
+  useWords: () => ({ allWords: none, dueWords: none, activeSavedWords: none, savedWords: none, archivedWords: none, allPendingWords: none }),
 }));
 import { SessionOverlay } from '../../features/session/SessionOverlay';
 const wait = (ms) => act(() => new Promise(r => setTimeout(r, ms)));
@@ -41,9 +63,34 @@ describe('writing practice advances', () => {
   afterEach(() => {
     cleanup();
   });
-  it('moves through all 3 sentences to the done screen', async () => {
+  it('activates a word with 1 sentence by default and offers Write 2 more now', async () => {
+    const db = await import('../../services/db');
+    db.saveLearnedWord.mockClear();
     window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
     render(<LazyMotion features={domMax}><SessionOverlay isOpen mode="practice-word" targetWordData={wd} /></LazyMotion>);
+    await wait(400);
+    expect(document.body.textContent).toMatch(/1 of 1/);
+    expect(document.querySelector('.num')?.textContent).toBe('0/1');
+    fireEvent.change(document.querySelector('textarea'), { target: { value: 'The old fable teaches a lesson.' } });
+    await wait(50);
+    fireEvent.click(screen.getByText('Submit to AI tutor'));
+    await wait(1800);
+    expect(db.saveLearnedWord).toHaveBeenCalledTimes(1);
+    const savedPayload = db.saveLearnedWord.mock.calls[0][1];
+    expect(savedPayload.factualSentence).toBe('The old fable teaches a lesson.');
+    expect(savedPayload.personalSentence).toBeUndefined();
+    expect(savedPayload.questionSentence).toBeUndefined();
+    expect(document.body.textContent).toMatch(/fable added/);
+    expect(document.body.textContent).toMatch(/1 sentence recorded · 2 more unlock on Day 3 & Day 7/);
+    expect(document.body.textContent).toMatch(/Write 2 more now/);
+    expect(document.querySelector('.num')?.textContent).toBe('1/1');
+  }, 20000);
+
+  it('moves through all 3 sentences in full writeMode to the done screen', async () => {
+    const db = await import('../../services/db');
+    db.saveLearnedWord.mockClear();
+    window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    render(<LazyMotion features={domMax}><SessionOverlay isOpen mode="practice-word" writeMode="full" targetWordData={wd} /></LazyMotion>);
     await wait(400);
     const sentences = ['The old fable teaches a lesson.', 'My favourite fable is about a fox.', 'Which fable do you remember best?'];
     for (let i = 0; i < 3; i++) {
@@ -54,7 +101,6 @@ describe('writing practice advances', () => {
       fireEvent.click(screen.getByText('Submit to AI tutor'));
       await wait(1800);
     }
-    const db = await import('../../services/db');
     expect(db.saveLearnedWord.mock.calls.length).toBe(1);
     expect(document.body.textContent).toMatch(/fable added/);
     expect(document.querySelector('.num')?.textContent).toBe('3/3');
@@ -109,10 +155,10 @@ describe('writing practice advances', () => {
     fireEvent.click(screen.getByText('Submit to AI tutor'));
     await wait(500);
 
-    // Verify evaluateSentence was called with cfg.hint as promptSentence
+    // Verify evaluateSentence was called with 'Flexible' (activate mode) and cfg.hint as promptSentence
     expect(ai.evaluateSentence).toHaveBeenCalledWith(
       'prudent',
-      'Factual',
+      'Flexible',
       'He made a prudent act yesterday.',
       expect.anything(),
       false,
@@ -160,7 +206,7 @@ describe('writing practice advances', () => {
       }
     };
     const { Write } = await import('../../features/session/steps/Write');
-    render(<LazyMotion features={domMax}><Write wordData={wordDataWithBaseline} userLevel={3} /></LazyMotion>);
+    render(<LazyMotion features={domMax}><Write wordData={wordDataWithBaseline} userLevel={3} writeMode="full" /></LazyMotion>);
     await wait(100);
 
     expect(document.body.textContent).toMatch(/Cold-water reefs grow slowly/);

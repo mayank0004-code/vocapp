@@ -333,6 +333,9 @@ function ShellContent({ currentUser, logout, onOpenLegal = () => {}, onAccountDe
           mode={sessionConfig.mode}
           targetWordData={sessionConfig.payload?.wordData || null}
           weakWords={sessionConfig.payload?.weak || []}
+          preselectedWords={sessionConfig.payload?.preselectedWords || []}
+          targetSlot={sessionConfig.payload?.targetSlot || null}
+          writeMode={sessionConfig.payload?.writeMode || null}
           onClose={handleCloseSession}
           onGoToWords={() => {
             handleCloseSession();

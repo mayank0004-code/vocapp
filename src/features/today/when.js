@@ -20,8 +20,8 @@ export function formatWhen(value) {
   return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
 
-/** 'expires today' / 'expires in 1 day' / 'expires in 2 days'. */
-export function expiryPhrase(days) {
-  if (typeof days !== 'number' || days <= 0) return 'expires today';
-  return `expires in ${days} ${days === 1 ? 'day' : 'days'}`;
+/** 'archived' / 'archives in 1 day' / 'archives in 2 days'. */
+export function archivePhrase(days) {
+  if (typeof days !== 'number' || days <= 0) return 'archived';
+  return `archives in ${days} ${days === 1 ? 'day' : 'days'}`;
 }

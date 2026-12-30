@@ -10,19 +10,23 @@ import { Empty } from '../../ui/Feedback';
 import { useLayout } from '../../motion/useLayout';
 import { useTabActivation } from '../../motion/useTabActivation';
 import { getOpenSheetCount } from '../../ui/sheetState';
+import { restoreArchivedWord } from '../../services/db';
+import { showToast } from '../../ui/Toast';
+import { triggerHaptic } from '../../motion/haptics';
 import { isWordDue, nextReviewLabel } from './wordStatus';
 import { safeStr } from './wordFormat';
 
 export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
   const { activationKey } = useTabActivation(isActive);
-  const { allWords, dueWords, savedWords, masteredWords } = useWords();
-  const { craft } = useData();
+  const { allWords, dueWords, savedWords, archivedWords = [], masteredWords } = useWords();
+  const { currentUser, craft } = useData();
   const craftedSet = useMemo(() => new Set((craft?.craftedWords || []).map(w => String(w).toLowerCase())), [craft]);
   const { push, hasPushed } = useNav();
   const { isLaptop } = useLayout();
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [activeTab, setActiveTab] = useState(0);
+  const [showArchived, setShowArchived] = useState(false);
   const [selectedWordState, setSelectedWordState] = useState(null);
   const handleTopBarScroll = useTopBarScroll();
   const tabsAnchorRef = useRef(null);
@@ -73,9 +77,9 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
   const tabSets = useMemo(() => [
     { id: 'all', label: 'All', count: allWords.length, list: filterList(sortedAllWords), emptyText: 'No words in your dictionary yet.' },
     { id: 'due', label: 'Due', count: dueWords.length, list: filterList(dueWords), emptyText: nextDueText },
-    { id: 'saved', label: 'Saved', count: savedWords.length, list: filterList(savedWords), emptyText: 'No saved words. Use “Save for later” after a lookup.' },
+    { id: 'saved', label: 'Saved', count: savedWords.length + archivedWords.length, list: filterList(savedWords), archivedList: filterList(archivedWords), emptyText: 'No saved words. Use “Save for later” after a lookup.' },
     { id: 'mastered', label: 'Mastered', count: masteredWords.length, list: filterList(masteredWords), emptyText: 'No mastered words yet. Words reach Mastered after 21+ day intervals.' }
-  ], [allWords, dueWords, savedWords, masteredWords, sortedAllWords, query, nextDueText]);
+  ], [allWords, dueWords, savedWords, archivedWords, masteredWords, sortedAllWords, query, nextDueText]);
 
   const currentTabList = tabSets[activeTab]?.list || [];
 
@@ -128,7 +132,8 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
         props: {
           word,
           backLabel: 'Words',
-          onPractice: (w) => onStartSession('practice-word', { wordData: w })
+          onPractice: (w) => onStartSession('practice-word', { wordData: w }),
+          onAddStage: (w, slot) => onStartSession('stage-addon', { wordData: w, targetSlot: slot })
         },
         hideTab: false
       });
@@ -293,7 +298,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
                   })}
                 </div>
               ) : (
-                <Empty message={query ? 'No words match your search.' : tab.emptyText}>
+                <Empty message={query ? 'No words match your search.' : (tab.archivedList?.length > 0 ? 'Active queue is clear — older words are in Archive below.' : tab.emptyText)}>
                   {query && (
                     <button
                       onClick={() => setSearchQuery('')}
@@ -309,6 +314,73 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
                     </button>
                   )}
                 </Empty>
+              )}
+              {tab.id === 'saved' && tab.archivedList?.length > 0 && (
+                <div style={{ marginTop: '14px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowArchived(prev => !prev)}
+                    aria-expanded={showArchived}
+                    style={{
+                      width: '100%',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '10px 14px',
+                      borderRadius: '14px',
+                      background: 'var(--card)',
+                      border: '1px solid var(--line)',
+                      color: 'var(--fg3)',
+                      fontSize: '13.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      fontFamily: 'inherit'
+                    }}
+                  >
+                    <span>Archived · {tab.archivedList.length}</span>
+                    <span style={{ fontSize: '12px', color: 'var(--mute)' }}>{showArchived ? 'Hide' : 'Show'}</span>
+                  </button>
+                  {showArchived && (
+                    <div
+                      style={{
+                        marginTop: '8px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        background: 'var(--card)',
+                        borderRadius: '18px',
+                        overflow: 'hidden',
+                        border: '1px solid var(--line)'
+                      }}
+                    >
+                      {tab.archivedList.map((wordItem, idx) => (
+                        <div key={`arch-${wordItem.word || wordItem.id}`} style={{ display: 'flex', alignItems: 'center', paddingRight: '12px' }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <WordRow
+                              word={wordItem}
+                              index={idx}
+                              onClick={() => handleWordClick(wordItem)}
+                            />
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => {
+                              if (!currentUser?.uid) return;
+                              const docId = wordItem.id || String(wordItem.word || '').toLowerCase();
+                              triggerHaptic('success');
+                              restoreArchivedWord(currentUser.uid, docId)
+                                .then(() => showToast(<span>Restored <em className="serif">{wordItem.word}</em> to your queue</span>))
+                                .catch(() => showToast(<span>Couldn’t restore <em className="serif">{wordItem.word}</em>.</span>));
+                            }}
+                            style={{ flex: 'none', width: 'auto', height: '30px', padding: '0 10px', fontSize: '12px', color: 'var(--acc2)', border: '1px solid rgba(124,136,255,0.3)' }}
+                          >
+                            Restore
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ))}
@@ -361,6 +433,7 @@ export function WordsScreen({ isActive = true, onStartSession = () => {} }) {
                 word={activeSelectedWord}
                 isInline={true}
                 onPractice={(w) => onStartSession('practice-word', { wordData: w })}
+                onAddStage={(w, slot) => onStartSession('stage-addon', { wordData: w, targetSlot: slot })}
               />
             </div>
           ) : (

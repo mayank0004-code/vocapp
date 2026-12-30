@@ -19,6 +19,7 @@ vi.mock('firebase/firestore', () => ({
     docs.set(ref, { ...current, ...structuredClone(payload) });
   }),
   runTransaction: vi.fn(),
+  writeBatch: vi.fn(),
   getDocs: vi.fn(),
   query: vi.fn(),
   where: vi.fn(),

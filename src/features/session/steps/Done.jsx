@@ -5,29 +5,60 @@ import { exportQuestionBankToExcel } from '../../../services/db';
 import { showToast } from '../../../ui/Toast';
 import { useData } from '../../../data/DataProvider';
 
+const SLOT_LABEL = {
+  personalSentence: 'personal',
+  questionSentence: 'question',
+  factualSentence: 'factual'
+};
+
 export function Done({
   results = [],
   mode = 'full',
   targetWord = '',
   nextReview = '',
+  addedWords = [],
+  keptInQueueCount = 0,
+  isStageAddon = false,
+  canWriteMoreNow = false,
+  nextAddonOffer = null,
+  remainingQueueWords = [],
   onClose = () => {},
   onReviewWeak = () => {},
+  onWriteMoreNow = () => {},
+  onAddAddonSentence = () => {},
+  onAddNextWord = () => {},
+  onComboNext = () => {},
   onGoToWords = () => {}
 }) {
   const { currentUser } = useData();
   const canvasRef = useRef(null);
 
-  // Only flashcard reviews are graded; the writing step is not part of accuracy.
+  // Only flashcard reviews are graded; writing/combo/addon steps aren't part of accuracy.
   const recalls = results.filter(r => r.kind === 'recall');
   const testedCount = recalls.length;
   const correctCount = recalls.filter(r => r.ok).length;
   const misses = recalls.filter(r => !r.ok);
   const accuracy = testedCount > 0 ? Math.round((correctCount / testedCount) * 100) : null;
-  const wordAdded = results.some(r => r.kind === 'write' && r.ok !== false);
-  const wordSaveFailed = results.some(r => r.kind === 'write' && r.ok === false);
-  const isWordOnly = (wordAdded || wordSaveFailed) && testedCount === 0;
-  // Celebrate only when something actually happened (not on "All caught up")
-  const shouldCelebrate = testedCount > 0 || wordAdded;
+
+  const isCombo = mode === 'combo-write' || results.some(r => r.kind === 'combo');
+  const comboResult = results.find(r => r.kind === 'combo');
+  const effectiveAddedWords = addedWords.length > 0 ? addedWords : (comboResult?.addedWords || []);
+  const effectiveKeptCount = keptInQueueCount || comboResult?.keptInQueueCount || 0;
+  const comboSaveFailed = isCombo && comboResult?.ok === false && effectiveAddedWords.length === 0;
+  const comboAddedCount = effectiveAddedWords.length;
+
+  const addonResult = results.find(r => r.kind === 'addon');
+  const addonSaveFailed = (isStageAddon || Boolean(addonResult)) && addonResult?.ok === false;
+  const addonSavedOk = (isStageAddon || Boolean(addonResult)) && addonResult?.ok !== false;
+
+  const writeResult = results.find(r => r.kind === 'write');
+  const wordAdded = Boolean(writeResult && writeResult.ok !== false);
+  const wordSaveFailed = Boolean(writeResult && writeResult.ok === false);
+  const isWordOnly = (wordAdded || wordSaveFailed) && testedCount === 0 && !isCombo && !addonSavedOk && !addonSaveFailed;
+  const sentencesWritten = writeResult?.sentencesWritten || (canWriteMoreNow ? 1 : 3);
+
+  // Celebrate only when something actually succeeded (not on "All caught up" or failures)
+  const shouldCelebrate = testedCount > 0 || wordAdded || addonSavedOk || comboAddedCount > 0;
 
   // Canvas Confetti Burst (respects prefers-reduced-motion)
   useEffect(() => {
@@ -42,7 +73,7 @@ export function Done({
     if (!canvas) return;
 
     const ctx = canvas.getContext('2d');
-    if (!ctx) return; // no 2D canvas available: skip the confetti
+    if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
     canvas.width = rect.width * dpr;
@@ -119,6 +150,65 @@ export function Done({
     }
   };
 
+  let title = 'All caught up';
+  let subtitle = 'No words are due for review right now.';
+  let midStatValue = testedCount;
+  let midStatLabel = 'reviewed';
+  let bannerText = nextReview || 'Nothing is scheduled yet.';
+
+  if (addonSaveFailed) {
+    title = `Couldn't save ${targetWord}`;
+    subtitle = `Your extra sentence for "${targetWord}" couldn’t be saved. Check your connection and try again.`;
+    midStatValue = '0';
+    midStatLabel = 'saved';
+    bannerText = 'Your dictionary entry was left unchanged.';
+  } else if (addonSavedOk) {
+    title = `${targetWord} updated`;
+    const addedCount = addonResult?.sentencesWritten || 1;
+    subtitle = addedCount >= 2 ? `${addedCount} sentences saved to ${targetWord}` : 'Sentence saved';
+    midStatValue = `${addedCount}`;
+    midStatLabel = addedCount === 1 ? 'sentence' : 'sentences';
+    bannerText = '✓ Added without resetting your review schedule.';
+  } else if (comboSaveFailed) {
+    title = 'Couldn’t save combo words';
+    subtitle = 'No words were moved from your queue. Check your connection and try again.';
+    midStatValue = '0';
+    midStatLabel = 'words added';
+    bannerText = 'Your queued words are still safe.';
+  } else if (isCombo) {
+    title = comboAddedCount === 1 ? `${effectiveAddedWords[0]} added` : `${comboAddedCount} words added`;
+    subtitle = effectiveKeptCount > 0
+      ? `${effectiveAddedWords.join(', ')} saved · ${effectiveKeptCount} kept in queue`
+      : `${effectiveAddedWords.join(', ')} activated together`;
+    midStatValue = `${comboAddedCount}`;
+    midStatLabel = comboAddedCount === 1 ? 'word added' : 'words added';
+    bannerText = '✓ First review scheduled for tomorrow.';
+  } else if (wordSaveFailed && testedCount === 0) {
+    title = `Couldn't save ${targetWord}`;
+    subtitle = `Your sentences for "${targetWord}" couldn’t be saved. Check your connection and try again.`;
+    midStatValue = '0';
+    midStatLabel = 'word added';
+    bannerText = 'Your word stayed in the queue.';
+  } else if (isWordOnly) {
+    title = `${targetWord} added`;
+    subtitle = canWriteMoreNow || sentencesWritten === 1
+      ? '1 sentence recorded · 2 more unlock on Day 3 & Day 7'
+      : '3 practice sentences recorded';
+    midStatValue = '1';
+    midStatLabel = 'word added';
+    bannerText = '✓ First review scheduled for tomorrow.';
+  } else if (testedCount > 0) {
+    title = 'Session complete';
+    subtitle = `${correctCount} of ${testedCount} recalled (${accuracy}%)`;
+    midStatValue = testedCount;
+    midStatLabel = 'reviewed';
+    bannerText = '✓ Every reviewed word moved up an SRS interval!';
+  }
+
+  const remainingCount = Array.isArray(remainingQueueWords) ? remainingQueueWords.length : 0;
+  const showAddNext = remainingCount >= 1 && (isWordOnly || isCombo);
+  const showComboNext = remainingCount >= 2 && (isWordOnly || isCombo);
+
   return (
     <div
       style={{
@@ -189,13 +279,7 @@ export function Done({
             }}
             className="rise"
           >
-            {wordSaveFailed && testedCount === 0
-              ? `Couldn't save ${targetWord}`
-              : isWordOnly
-              ? `${targetWord} added`
-              : testedCount > 0
-              ? 'Session complete'
-              : 'All caught up'}
+            {title}
           </h2>
           <span
             style={{
@@ -206,13 +290,7 @@ export function Done({
             }}
             className="rise"
           >
-            {wordSaveFailed
-              ? `Your sentences for "${targetWord}" couldn’t be saved. Check your connection and try again.`
-              : testedCount > 0
-              ? `${correctCount} of ${testedCount} recalled (${accuracy}%)`
-              : wordAdded
-              ? '3 practice sentences recorded'
-              : 'No words are due for review right now.'}
+            {subtitle}
           </span>
         </div>
       </div>
@@ -260,10 +338,10 @@ export function Done({
           className="rise"
         >
           <b className="num" style={{ fontSize: '24px', fontWeight: 700 }}>
-            {isWordOnly ? '1' : testedCount}
+            {midStatValue}
           </b>
           <span style={{ fontSize: '12px', color: 'var(--mute)' }}>
-            {isWordOnly ? 'word added' : 'reviewed'}
+            {midStatLabel}
           </span>
         </div>
 
@@ -327,16 +405,46 @@ export function Done({
           style={{
             padding: '14px',
             borderRadius: '14px',
-            background: 'var(--okbg)',
-            color: 'var(--ok)',
+            background: (wordSaveFailed || addonSaveFailed || comboSaveFailed) ? 'var(--orgbg)' : 'var(--okbg)',
+            color: (wordSaveFailed || addonSaveFailed || comboSaveFailed) ? 'var(--org2)' : 'var(--ok)',
             fontSize: '14px',
             textAlign: 'center',
             marginBottom: '16px'
           }}
           className="rise"
         >
-          {testedCount > 0 ? '✓ Every reviewed word moved up an SRS interval!' : wordAdded ? '✓ First review scheduled for tomorrow.' : (nextReview || 'Nothing is scheduled yet.')}
+          {bannerText}
         </div>
+      )}
+
+      {/* Optional spaced-production follow-up after reviews */}
+      {nextAddonOffer?.wordData?.word && nextAddonOffer?.slot && (
+        <button
+          type="button"
+          onClick={() => onAddAddonSentence(nextAddonOffer)}
+          style={{
+            width: '100%',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            padding: '12px 14px',
+            marginBottom: '14px',
+            borderRadius: '14px',
+            background: 'var(--accbg)',
+            border: '1px solid rgba(124, 136, 255, 0.3)',
+            color: 'var(--fg)',
+            fontSize: '14px',
+            cursor: 'pointer',
+            fontFamily: 'inherit',
+            textAlign: 'left'
+          }}
+        >
+          <span>
+            Optional: add a <strong>{SLOT_LABEL[nextAddonOffer.slot] || 'bonus'}</strong> sentence for{' '}
+            <strong className="serif" style={{ fontStyle: 'italic' }}>{nextAddonOffer.wordData.word}</strong>
+          </span>
+          <span style={{ color: 'var(--acc2)', fontWeight: 600, marginLeft: '10px', flex: 'none' }}>+1 →</span>
+        </button>
       )}
 
       <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '10px' }}>
@@ -348,6 +456,31 @@ export function Done({
           >
             Practice the {misses.length} weak word{misses.length > 1 ? 's' : ''}
           </Button>
+        )}
+
+        {canWriteMoreNow && !addonSavedOk && (
+          <Button
+            variant="light"
+            size="default"
+            onClick={onWriteMoreNow}
+          >
+            Write 2 more now
+          </Button>
+        )}
+
+        {(showComboNext || showAddNext) && (
+          <div style={{ display: 'grid', gridTemplateColumns: showComboNext && showAddNext ? '1fr 1fr' : '1fr', gap: '10px' }}>
+            {showComboNext && (
+              <Button variant="off" size="default" onClick={onComboNext}>
+                Combo next {Math.min(3, remainingCount)}
+              </Button>
+            )}
+            {showAddNext && (
+              <Button variant="off" size="default" onClick={onAddNextWord}>
+                Add next word
+              </Button>
+            )}
+          </div>
         )}
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>

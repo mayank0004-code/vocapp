@@ -192,7 +192,7 @@ export function TodayScreen({
               setIsBellOpen(prev => !prev);
             }}
             aria-expanded={isBellOpen}
-            aria-label={expiringWord ? `${expiringWords.length} saved ${expiringWords.length === 1 ? 'word is' : 'words are'} about to expire` : 'Expiring saved words'}
+            aria-label={expiringWord ? `${expiringWords.length} saved ${expiringWords.length === 1 ? 'word is' : 'words are'} archiving soon` : 'Words archiving soon'}
             style={{
               position: 'relative',
               width: '36px',

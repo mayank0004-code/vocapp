@@ -682,6 +682,7 @@ export function SessionOverlay({
           key="session"
           isLaptop={isLaptop}
           isTablet={isTablet}
+          showRecallShortcuts={currentStep.kind === 'recall'}
         >
           {renderSessionContent()}
         </SessionDialogFrame>
@@ -696,7 +697,7 @@ export function SessionOverlay({
  * first frame of exit, and resets `PresenceContext` for inner step content so
  * Recall's dynamic `drag` never leaks orphaned IDs into the outer AnimatePresence.
  */
-function SessionDialogFrame({ isLaptop, isTablet, children }) {
+function SessionDialogFrame({ isLaptop, isTablet, showRecallShortcuts = true, children }) {
   const isPresent = useIsPresent();
   const pointerEvents = isPresent ? 'auto' : 'none';
 
@@ -747,7 +748,8 @@ function SessionDialogFrame({ isLaptop, isTablet, children }) {
           </PresenceContext.Provider>
         </m.div>
 
-        {/* Laptop Keyboard Shortcuts Card Beside */}
+        {/* Laptop Keyboard Shortcuts Card Beside (flashcard recall only) */}
+        {showRecallShortcuts && (
         <aside
           style={{
             width: '200px',
@@ -782,6 +784,7 @@ function SessionDialogFrame({ isLaptop, isTablet, children }) {
             <span style={{ padding: '2px 6px', background: 'var(--card2)', border: '1px solid var(--line)', borderRadius: '4px', fontSize: '11px' }}>Esc</span>
           </div>
         </aside>
+        )}
       </m.div>
     );
   }

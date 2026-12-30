@@ -18,7 +18,7 @@ import '../styles/base.css';
 function ShellContent({ currentUser, logout, onOpenLegal = () => {}, onAccountDeleted = () => {} }) {
   const [activeTab, setActiveTab] = useState(0); // 0: Today, 1: Practice, 2: Words, 3: Progress
   const [sessionConfig, setSessionConfig] = useState({ isOpen: false, mode: 'full', payload: {} });
-  const { isTabBarHidden, hasPushed, push } = useNav();
+  const { isTabBarHidden, hasPushed, push, popToRoot } = useNav();
   const anySheetOpen = useAnySheetOpen();
   const { isLaptop } = useLayout();
 
@@ -106,7 +106,10 @@ function ShellContent({ currentUser, logout, onOpenLegal = () => {}, onAccountDe
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(idx)}
+                  onClick={() => {
+                    if (hasPushed) popToRoot();
+                    setActiveTab(idx);
+                  }}
                   style={{
                     display: 'flex',
                     alignItems: 'center',

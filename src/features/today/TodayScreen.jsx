@@ -13,6 +13,7 @@ import SavedList from './SavedList';
 import WordDetailPage from '../words/WordDetailPage';
 import { useLayout } from '../../motion/useLayout';
 import { useTabActivation } from '../../motion/useTabActivation';
+import { pickSmartCombo } from '../session/comboPairing';
 
 export function TodayScreen({
   isActive = true,
@@ -313,7 +314,7 @@ export function TodayScreen({
               onStartSession={() => onStartSession('full', { wordData: targetWordData })}
               onOnlyReviews={() => onStartSession('reviews', {})}
               onOnlyDrills={() => onStartSession('drills', {})}
-              onComboWrite={() => onStartSession('combo-write', { preselectedWords: savedWords.slice(0, 3) })}
+              onComboWrite={() => onStartSession('combo-write', { preselectedWords: pickSmartCombo(savedWords, 3) })}
             />
 
             <SavedList
@@ -384,7 +385,7 @@ export function TodayScreen({
             onStartSession={() => onStartSession('full', { wordData: targetWordData })}
             onOnlyReviews={() => onStartSession('reviews', {})}
             onOnlyDrills={() => onStartSession('drills', {})}
-            onComboWrite={() => onStartSession('combo-write', { preselectedWords: savedWords.slice(0, 3) })}
+            onComboWrite={() => onStartSession('combo-write', { preselectedWords: pickSmartCombo(savedWords, 3) })}
           />
 
           {/* 4. Saved for Later Shelf (14-Day Soft Archive) */}

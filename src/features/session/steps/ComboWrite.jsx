@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Button from '../../../ui/Button';
 import { triggerHaptic } from '../../../motion/haptics';
-import { evaluateComboSentence } from '../../../services/ai';
+import { evaluateComboSentence, generateComboPrompt } from '../../../services/ai';
 import {
   getUserMistakePatterns,
   savePracticeResult,
@@ -10,6 +10,7 @@ import {
 } from '../../../services/db';
 import { useData } from '../../../data/DataProvider';
 import { matchesTargetWord } from '../../practice/craft';
+import { pickSmartCombo, suggestComboGroups, DOMAIN_LABELS } from '../comboPairing';
 import { showToast } from '../../../ui/Toast';
 
 const panel = (bg, border) => ({
@@ -41,6 +42,7 @@ export function ComboWrite({
   onProgress = () => {}
 }) {
   const { currentUser } = useData();
+
   // Snapshot the candidate pool once on mount so Firestore updates can't
   // reshuffle choices mid-sentence.
   const [pool] = useState(() => {
@@ -60,9 +62,11 @@ export function ComboWrite({
 
   const hasValidPreselect = Array.isArray(preselectedWords) && preselectedWords.length >= 2;
   const initialSelectedKeys = useMemo(() => {
-    const seed = hasValidPreselect ? preselectedWords.slice(0, 3) : pool.slice(0, Math.min(3, pool.length));
+    const seed = hasValidPreselect ? preselectedWords.slice(0, 3) : pickSmartCombo(pool, 3);
     return seed.map(getWordKey).filter(Boolean);
   }, [hasValidPreselect, pool, preselectedWords]);
+
+  const suggestedGroups = useMemo(() => suggestComboGroups(pool, 3), [pool]);
 
   const [phase, setPhase] = useState(hasValidPreselect ? 'compose' : 'picker'); // 'picker' | 'compose'
   const [selectedKeys, setSelectedKeys] = useState(initialSelectedKeys);
@@ -75,6 +79,8 @@ export function ComboWrite({
   const [isRevision, setIsRevision] = useState(false);
   const [showModel, setShowModel] = useState(false);
   const [mistakePatterns, setMistakePatterns] = useState('');
+  const [comboPromptState, setComboPromptState] = useState({ key: '', data: null, loading: false });
+  const promptCacheRef = useRef(new Map());
   const activeSlipPromiseRef = useRef(null);
 
   useEffect(() => {
@@ -87,6 +93,49 @@ export function ComboWrite({
     const byKey = new Map(pool.map(w => [getWordKey(w), w]));
     return selectedKeys.map(k => byKey.get(k)).filter(Boolean);
   }, [pool, selectedKeys]);
+
+  const comboKey = useMemo(
+    () => selectedWords.map(getWordKey).sort().join('||'),
+    [selectedWords]
+  );
+
+  // Fetch a plain-English rewrite prompt whenever entering compose for a combo.
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  useEffect(() => {
+    if (phase !== 'compose' || selectedWords.length < 2 || !comboKey || isOffline || !currentUser?.uid) {
+      return;
+    }
+    const cached = promptCacheRef.current.get(comboKey);
+    if (cached) {
+      setComboPromptState({ key: comboKey, data: cached, loading: false });
+      return;
+    }
+    let cancelled = false;
+    setComboPromptState({ key: comboKey, data: null, loading: true });
+    const payload = selectedWords.map(w => ({ word: w.word, definition: w.definition || '' }));
+    generateComboPrompt(payload, userLevel)
+      .then((res) => {
+        if (cancelled) return;
+        const clean = {
+          promptSentence: typeof res?.promptSentence === 'string' ? res.promptSentence.trim() : '',
+          setting: typeof res?.setting === 'string' ? res.setting.trim() : '',
+          canCombineNaturally: res?.canCombineNaturally !== false
+        };
+        if (clean.promptSentence) {
+          promptCacheRef.current.set(comboKey, clean);
+        }
+        setComboPromptState({ key: comboKey, data: clean, loading: false });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setComboPromptState({ key: comboKey, data: null, loading: false });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [phase, comboKey, selectedWords, userLevel, isOffline, currentUser?.uid]);
+
+  const activePrompt = comboPromptState.key === comboKey ? comboPromptState.data : null;
+  const promptLoading = phase === 'compose' && !isOffline && comboPromptState.key === comboKey && comboPromptState.loading;
 
   const toggleKey = (key) => {
     setSelectedKeys(prev => {
@@ -277,12 +326,59 @@ export function ComboWrite({
         <div>
           <span style={label('var(--acc2)')}>Combo write</span>
           <h2 className="serif" style={{ margin: '4px 0 6px', fontSize: '28px', fontWeight: 400, lineHeight: 1.15 }}>
-            Pick 2 or 3 words to combine
+            Pick 2 or 3 words that fit together
           </h2>
           <p style={{ ...body, color: 'var(--fg3)' }}>
-            Weave them into one natural sentence to activate all of them together.
+            We’ll suggest a natural pair and give you a plain-English sentence to rewrite.
           </p>
         </div>
+
+        {/* Smart Pair Suggestions */}
+        {suggestedGroups.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <span style={label('var(--mute)')}>Smart pairings</span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {suggestedGroups.map((group, idx) => {
+                const keys = group.words.map(getWordKey);
+                const isSelected = keys.length === selectedKeys.length && keys.every(k => selectedKeys.includes(k));
+                const domainText = group.sharedDomain ? DOMAIN_LABELS[group.sharedDomain] : 'Compatible mix';
+                return (
+                  <button
+                    key={keys.join('|') || idx}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('light');
+                      setSelectedKeys(keys);
+                    }}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      width: '100%',
+                      padding: '10px 12px',
+                      borderRadius: '12px',
+                      background: isSelected ? 'var(--accbg)' : 'var(--card)',
+                      border: isSelected ? '1px solid rgba(124, 136, 255, 0.5)' : '1px solid var(--line)',
+                      color: 'var(--fg)',
+                      fontSize: '13.5px',
+                      cursor: 'pointer',
+                      fontFamily: 'inherit',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <span className="serif" style={{ fontStyle: 'italic', fontSize: '15.5px' }}>
+                      {group.words.map(w => w.word).join(' · ')}
+                    </span>
+                    <span style={{ fontSize: '11.5px', color: isSelected ? 'var(--acc2)' : 'var(--mute)', fontWeight: 600, flex: 'none' }}>
+                      {domainText}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', overflowY: 'auto' }}>
           {pool.map((w) => {
@@ -420,7 +516,7 @@ export function ComboWrite({
           Combine them in one sentence
         </h2>
         <p style={{ margin: '6px 0 0', fontSize: '14px', color: 'var(--fg3)', lineHeight: 1.4 }}>
-          Use each word naturally in a single, fluent sentence (at least 5 words).
+          Rewrite the prompt below using your target words — or write your own natural sentence.
         </p>
       </div>
 
@@ -460,6 +556,32 @@ export function ComboWrite({
           );
         })}
       </div>
+
+      {/* Plain-English Rewrite Prompt Card */}
+      {promptLoading ? (
+        <div style={panel('var(--accbg)', 'rgba(124, 136, 255, 0.25)')} aria-busy="true" aria-label="Preparing combo rewrite prompt">
+          <span style={label('var(--acc2)')}>Preparing rewrite prompt…</span>
+          <div className="skel" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <i style={{ width: '92%', height: '16px' }} />
+            <i style={{ width: '68%', height: '16px' }} />
+          </div>
+        </div>
+      ) : activePrompt?.promptSentence ? (
+        <div style={panel('var(--accbg)', 'rgba(124, 136, 255, 0.25)')}>
+          <span style={label('var(--acc2)')}>
+            Rewrite this sentence{activePrompt.setting ? ` · ${activePrompt.setting}` : ''}
+          </span>
+          <p style={{ ...body, fontStyle: 'italic', color: 'var(--fg)' }}>“{activePrompt.promptSentence}”</p>
+          <span style={{ fontSize: '12px', color: 'var(--fg3)' }}>
+            Swap in your target words — or write any original sentence.
+          </span>
+          {activePrompt.canCombineNaturally === false && (
+            <span style={{ fontSize: '12px', color: 'var(--org2)' }}>
+              These words are a stretch together — tap “Change words” for a closer match, or weave in at least 2.
+            </span>
+          )}
+        </div>
+      ) : null}
 
       {/* Short word meanings reference */}
       <div style={panel('var(--card)', 'var(--line)')}>
@@ -559,7 +681,9 @@ export function ComboWrite({
           }}
           disabled={grading || saving}
           autoFocus
-          placeholder={`Write one sentence using ${selectedWords.map(w => w.word).join(', ')}…`}
+          placeholder={activePrompt?.promptSentence
+            ? `Type your rewrite using ${selectedWords.map(w => w.word).join(', ')}…`
+            : `Write one sentence using ${selectedWords.map(w => w.word).join(', ')}…`}
           rows={3}
           style={{
             width: '100%',

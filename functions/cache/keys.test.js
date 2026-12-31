@@ -11,23 +11,38 @@ const {
   buildClozePoolKey,
   buildExercisePoolKey,
   buildHintsKey,
+  containsTargetWord,
   hasForbiddenTargetLeak,
   findUsedDictionaryWords
 } = require('./keys');
 const { TtlLruCache } = require('./lru');
 const { singleFlight, getInflightCount } = require('./singleFlight');
 
-test('normalizeLookupKey accepts valid words and rejects unsafe doc IDs', () => {
+test('normalizeLookupKey accepts valid words and short English/Latin phrases, rejects unsafe doc IDs', () => {
   assert.equal(normalizeLookupKey('  Prudent '), 'prudent');
   assert.equal(normalizeLookupKey('well-known'), 'well-known');
   assert.equal(normalizeLookupKey("can't"), "can't");
+  assert.equal(normalizeLookupKey('sine die'), 'sine die');
+  assert.equal(normalizeLookupKey('  Quid   Pro Quo '), 'quid pro quo');
+  assert.equal(normalizeLookupKey('ad hoc'), 'ad hoc');
+  assert.equal(normalizeLookupKey('vis-à-vis'), 'vis-a-vis');
   assert.equal(normalizeLookupKey('a'), null);
   assert.equal(normalizeLookupKey('foo/bar'), null);
   assert.equal(normalizeLookupKey('../secret'), null);
   assert.equal(normalizeLookupKey('__proto__'), null);
+  assert.equal(normalizeLookupKey('bad--dash'), null);
   assert.equal(normalizeLookupKey('word\nwith\nnewline'), null);
   assert.equal(normalizeLookupKey('x'.repeat(41)), null);
-  assert.equal(normalizeLookupKey('two words'), null);
+  assert.equal(normalizeLookupKey('this is way too many words here'), null);
+});
+
+test('containsTargetWord matches multi-word Latin phrases flexibly', () => {
+  assert.equal(containsTargetWord('sine die', 'The hearing was adjourned sine die.'), true);
+  assert.equal(containsTargetWord('sine die', 'The hearing was adjourned sine-die.'), true);
+  assert.equal(containsTargetWord('sine die', 'The hearing was adjourned indefinitely.'), false);
+  assert.equal(containsTargetWord('quid pro quo', 'It sounded like a quid pro quo arrangement.'), true);
+  assert.equal(hasForbiddenTargetLeak('sine die', [], 'The judge postponed the case sine die.'), true);
+  assert.equal(hasForbiddenTargetLeak('sine die', [], 'The judge postponed the case indefinitely.'), false);
 });
 
 test('isDeterministicSpellingAlias allows UK/US equivalence and blocks confusables', () => {

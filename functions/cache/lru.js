@@ -49,7 +49,8 @@ const caches = {
   flashcard: new TtlLruCache(1000, 15 * 60 * 1000),
   practiceHints: new TtlLruCache(1000, 15 * 60 * 1000),
   clozePool: new TtlLruCache(400, 10 * 60 * 1000),
-  exercisePool: new TtlLruCache(400, 10 * 60 * 1000)
+  exercisePool: new TtlLruCache(400, 10 * 60 * 1000),
+  comboPrompts: new TtlLruCache(300, 15 * 60 * 1000)
 };
 
 function evictFromCaches(collection, key) {

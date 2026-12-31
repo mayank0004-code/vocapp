@@ -7,6 +7,7 @@ import { triggerHaptic } from '../../motion/haptics';
 import { deletePendingWord, restorePendingWord, restoreArchivedWord } from '../../services/db';
 import { useData } from '../../data/DataProvider';
 import { formatWhen, archivePhrase } from './when';
+import { pickSmartCombo } from '../session/comboPairing';
 
 const REVEAL = 96; // px the row rests open at to show the Remove button
 
@@ -315,7 +316,7 @@ export function SavedList({
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => onComboWrite(visibleList.slice(0, 3))}
+              onClick={() => onComboWrite(pickSmartCombo(visibleList, 3))}
               style={{
                 width: 'auto',
                 flex: 'none',

@@ -3,7 +3,9 @@
 const crypto = require('crypto');
 const { INPUT_LIMITS } = require('./constants');
 
-const LOOKUP_KEY_RE = /^[a-z][a-z'-]{0,38}[a-z]$/;
+// Allows single words, hyphenated/apostrophe words, and 2–4 word English/Latin phrases (e.g. "sine die", "quid pro quo").
+const LOOKUP_KEY_RE = /^[a-z][a-z' -]{0,38}[a-z]$/;
+const MAX_LOOKUP_PHRASE_WORDS = 4;
 
 const NON_OUR_VARIANTS = new Set([
   'four', 'your', 'hour', 'tour', 'pour', 'sour', 'flour', 'scour', 'dour',
@@ -17,8 +19,14 @@ const UK_DOUBLE_L_STEMS = new Set([
   'imperil', 'pencil', 'pummel', 'revel', 'stencil', 'towel', 'yodel'
 ]);
 
-function normalizeSpellingVariant(text = '') {
+function stripDiacritics(text = '') {
   return String(text || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function normalizeSpellingVariant(text = '') {
+  return stripDiacritics(text)
     .toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/manoeuvre/g, 'maneuver')
@@ -42,13 +50,16 @@ function normalizeComparableSentence(str = '') {
 
 function normalizeLookupKey(raw) {
   if (typeof raw !== 'string') return null;
-  const cleaned = raw
+  if (/[\r\n\t\x00-\x1F\x7F]/.test(raw)) return null;
+  const cleaned = stripDiacritics(raw)
     .trim()
     .toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
-    .replace(/\s+/g, ' ');
+    .replace(/ +/g, ' ');
   if (cleaned.length < INPUT_LIMITS.wordMin || cleaned.length > INPUT_LIMITS.wordMax) return null;
-  if (cleaned.includes('/') || cleaned.includes('..') || cleaned.includes('__')) return null;
+  if (cleaned.includes('/') || cleaned.includes('..') || cleaned.includes('__') || cleaned.includes('--')) return null;
+  if (/[ -]{2,}/.test(cleaned)) return null;
+  if (cleaned.split(' ').length > MAX_LOOKUP_PHRASE_WORDS) return null;
   if (!LOOKUP_KEY_RE.test(cleaned)) return null;
   return cleaned;
 }
@@ -111,7 +122,11 @@ function containsTargetWord(word, text) {
   const haystack = normalizeSpellingVariant(text);
   if (!target) return false;
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (new RegExp(`\\b${esc(target)}[a-z]*\\b`, 'i').test(haystack)) return true;
+  const pattern = target.includes(' ') || target.includes('-')
+    ? target.split(/[\s-]+/).map(esc).join('[\\s-]+')
+    : esc(target);
+  if (new RegExp(`\\b${pattern}[a-z]*\\b`, 'i').test(haystack)) return true;
+  if (target.includes(' ')) return false;
   if (target.length > 4 && /(en|an)t$/i.test(target)) {
     const stem = target.slice(0, -1);
     if (new RegExp(`\\b${esc(stem)}[a-z]*\\b`, 'i').test(haystack)) return true;

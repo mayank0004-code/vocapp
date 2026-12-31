@@ -118,7 +118,7 @@ export function Capture({
       if (seq !== lookupSeqRef.current) return;
       if (!data?.isValid) {
         setSheetOpen(false);
-        setSearchMsg({ type: 'error', text: `"${typed}" doesn't seem to be a valid English word.` });
+        setSearchMsg({ type: 'error', text: `"${typed}" doesn't seem to be a valid English word or phrase.` });
         return;
       }
       if (data.word.toLowerCase() !== typed.toLowerCase()) {
@@ -241,7 +241,7 @@ export function Capture({
         <input
           id="capIn"
           className="inp"
-          placeholder="Type or paste a word"
+          placeholder="Type or paste a word or phrase"
           value={inputWord}
           onChange={(e) => {
             setInputWord(e.target.value);

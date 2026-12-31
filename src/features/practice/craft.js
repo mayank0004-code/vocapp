@@ -249,6 +249,8 @@ const UK_DOUBLE_L_STEMS = new Set([
 
 function normalizeVariantSpelling(text = '') {
   return String(text || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/manoeuvre/g, 'maneuver')
@@ -270,7 +272,11 @@ function matchesWordToken(targetWord, text) {
   if (!target) return true;
 
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (new RegExp(`\\b${esc(target)}[a-z]*\\b`, 'i').test(haystack)) return true;
+  const pattern = target.includes(' ') || target.includes('-')
+    ? target.split(/[\s-]+/).map(esc).join('[\\s-]+')
+    : esc(target);
+  if (new RegExp(`\\b${pattern}[a-z]*\\b`, 'i').test(haystack)) return true;
+  if (target.includes(' ')) return false;
 
   if (target.length > 4 && /(en|an)t$/i.test(target)) {
     const stem = target.slice(0, -1);

@@ -51,6 +51,11 @@ vi.mock('../../services/ai', () => ({
     feedback: 'Smooth combo!',
     errorTags: [],
   })),
+  generateComboPrompt: vi.fn(async () => ({
+    promptSentence: 'The team delayed the plan until next month.',
+    setting: 'Team meeting',
+    canCombineNaturally: true,
+  })),
   generatePracticeHints: vi.fn(async () => null),
   getPrefetchedPracticeHints: vi.fn(() => null),
   reportCachedItem: vi.fn(async () => ({ recorded: true, duplicate: false, status: 'active', flagCount: 1 })),

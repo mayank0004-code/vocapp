@@ -19,6 +19,7 @@ import ComboWrite from './steps/ComboWrite';
 import Done from './steps/Done';
 import WordDetailPage from '../words/WordDetailPage';
 import { getDueAddonForReview } from '../words/wordStatus';
+import { pickSmartCombo } from './comboPairing';
 import { useLayout } from '../../motion/useLayout';
 import { buildLocalQuestion, shuffleArray, nextReviewLabel } from './reviewQuestion';
 import { registerOpenSheet } from '../../ui/sheetState';
@@ -627,7 +628,7 @@ export function SessionOverlay({
                   });
                 }}
                 onComboNext={() => {
-                  const picks = remainingQueueWords.slice(0, 3);
+                  const picks = pickSmartCombo(remainingQueueWords, 3);
                   if (picks.length < 2) return;
                   resetForNextRun({
                     nextMode: 'combo-write',

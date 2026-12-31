@@ -36,6 +36,17 @@ export const evaluateComboSentence = async (words, sentence, mistakePatterns = '
   }
 };
 
+export const generateComboPrompt = async (words, userLevel = 1) => {
+  try {
+    const fn = httpsCallable(functions, 'generateComboPrompt', { timeout: 25000 });
+    const result = await fn({ words, userLevel });
+    return result.data;
+  } catch (error) {
+    console.error("Error calling generateComboPrompt:", error);
+    return { promptSentence: '', setting: '', canCombineNaturally: true };
+  }
+};
+
 export const evaluateQuizAnswer = async (targetWord, sentence, guess, userLevel = 1) => {
   try {
     const evaluateQuiz = httpsCallable(functions, 'evaluateQuizAnswer', { timeout: 30000 });

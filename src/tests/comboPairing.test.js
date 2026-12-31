@@ -47,6 +47,18 @@ describe('smart combo pairing and multi-word Latin phrases', () => {
     expect(new Set(flat).size).toBe(4);
   });
 
+  it('pairs sine die with subpoena as legal_civic even when astute and fudge mention meetings/business boilerplate', () => {
+    const queue = [
+      { word: 'astute', partOfSpeech: 'adjective', definition: 'Having or showing an ability to accurately assess situations.', contextMeaning: 'Common in business meetings and strategy.', createdAt: 1000 },
+      { word: 'fudge', partOfSpeech: 'verb', definition: 'To present or deal with something in a vague, makeshift, or dishonest way.', contextMeaning: 'Often heard in team meetings about a deal or project.', createdAt: 2000 },
+      { word: 'sine die', partOfSpeech: 'Latin phrase', definition: 'Without assigning a day for a further meeting or hearing; indefinitely.', origin: 'From Latin, literally meaning without a day.', createdAt: 3000 },
+      { word: 'subpoena', partOfSpeech: 'noun', definition: 'A writ ordering a person to attend a court hearing.', contextMeaning: 'Formal legal command issued during a trial.', createdAt: 4000 },
+    ];
+    const groups = suggestComboGroups(queue, 3);
+    expect(groups[0].words.map((w) => w.word)).toEqual(['sine die', 'subpoena']);
+    expect(groups[0].sharedDomain).toBe('legal_civic');
+  });
+
   it('matchesTargetWord supports multi-word Latin phrases and diacritics', () => {
     expect(matchesTargetWord('sine die', 'The committee adjourned sine die.')).toBe(true);
     expect(matchesTargetWord('sine die', 'The committee adjourned sine-die.')).toBe(true);

@@ -15,64 +15,63 @@ const STOPWORDS = new Set([
 const DOMAIN_KEYWORDS = {
   legal_civic: [
     'court', 'law', 'legal', 'judge', 'trial', 'hearing', 'adjourn', 'parliament',
-    'committee', 'session', 'verdict', 'statute', 'rights', 'justice', 'contract',
-    'agreement', 'policy', 'government', 'civic', 'official', 'latin', 'sine die',
-    'pro bono', 'de facto', 'quid pro quo', 'bona fide', 'subpoena', 'indict'
+    'committee', 'legislat', 'verdict', 'statute', 'rights', 'justice', 'policy',
+    'government', 'civic', 'sine die', 'pro bono', 'de facto', 'quid pro quo',
+    'bona fide', 'subpoena', 'indict', 'summons', 'testimony', 'plaintiff',
+    'defendant', 'jury', 'tribunal', 'warrant', 'prosecut', 'appeal'
   ],
   business_finance: [
-    'market', 'money', 'budget', 'invest', 'profit', 'cost', 'price', 'firm',
-    'company', 'team', 'manager', 'leader', 'career', 'strategy', 'deal', 'plan',
-    'risk', 'capital', 'financial', 'economic', 'economy', 'workplace', 'office',
-    'deadline', 'project', 'board', 'meeting', 'client', 'negotiation', 'audit'
+    'market', 'budget', 'invest', 'profit', 'revenue', 'capital', 'economic',
+    'economy', 'corporate', 'executive', 'shareholder', 'financial', 'audit',
+    'valuation', 'negotiation', 'commercial', 'equity', 'debt', 'fiscal',
+    'bankrupt', 'merger', 'acquisition', 'monopoly', 'dividend', 'portfolio'
   ],
   communication_rhetoric: [
-    'speak', 'speech', 'talk', 'write', 'writing', 'word', 'words', 'language',
-    'brief', 'concise', 'clear', 'honest', 'frank', 'direct', 'persuasive',
-    'argument', 'debate', 'point', 'claim', 'explain', 'summary', 'story',
-    'message', 'voice', 'tone', 'expression', 'remark', 'reply', 'answer', 'direct'
+    'speak', 'speech', 'rhetoric', 'concise', 'brief', 'eloquent', 'persuasive',
+    'argument', 'debate', 'summary', 'language', 'prose', 'articulate', 'candid',
+    'frank', 'honest', 'lucid', 'terse', 'cogent', 'verbal', 'oratory',
+    'dialogue', 'discourse', 'statement', 'assertion', 'expressive'
   ],
   emotion_mindset: [
     'calm', 'fear', 'anxious', 'anger', 'happy', 'sad', 'hope', 'brave', 'bold',
-    'patient', 'resilient', 'stubborn', 'curious', 'doubt', 'trust', 'proud',
-    'shame', 'guilt', 'stress', 'mood', 'feeling', 'emotion', 'attitude', 'mind',
-    'courage', 'grit', 'optimist', 'cynical', 'stoic', 'zeal', 'eager'
+    'patient', 'resilient', 'stubborn', 'curious', 'doubt', 'pride', 'shame',
+    'guilt', 'stress', 'mood', 'feeling', 'emotion', 'attitude', 'courage',
+    'grit', 'optimist', 'cynical', 'stoic', 'zeal', 'eager', 'grief', 'joy'
   ],
   conflict_power: [
     'fight', 'conflict', 'battle', 'war', 'rival', 'enemy', 'attack', 'defend',
-    'crisis', 'threat', 'danger', 'pressure', 'tension', 'rebel', 'power',
-    'control', 'authority', 'force', 'clash', 'dispute', 'hostile', 'fierce'
+    'crisis', 'threat', 'danger', 'tension', 'rebel', 'power', 'authority',
+    'clash', 'dispute', 'hostile', 'fierce', 'oppression', 'tyrant', 'mutiny'
   ],
   social_manners: [
     'friend', 'family', 'social', 'polite', 'rude', 'charm', 'awkward', 'manners',
-    'etiquette', 'guest', 'host', 'crowd', 'public', 'reputation', 'trust',
-    'relationship', 'respect', 'embarrass', 'blunder', 'faux pas', 'grace'
+    'etiquette', 'guest', 'host', 'reputation', 'relationship', 'respect',
+    'embarrass', 'blunder', 'faux pas', 'grace', 'courtesy', 'tact', 'poise'
   ],
   science_analysis: [
-    'science', 'data', 'evidence', 'proof', 'theory', 'test', 'logic', 'reason',
-    'analyze', 'analysis', 'observe', 'study', 'research', 'system', 'complex',
-    'subtle', 'precise', 'accurate', 'error', 'fact', 'measure', 'pattern', 'model'
+    'science', 'data', 'evidence', 'proof', 'theory', 'logic', 'reason',
+    'analyze', 'analysis', 'observe', 'research', 'complex', 'subtle',
+    'precise', 'accurate', 'measure', 'pattern', 'hypothesis', 'experiment'
   ],
   time_change: [
     'forever', 'delay', 'postpone', 'sudden', 'gradual', 'fleeting',
-    'temporary', 'permanent', 'future', 'past', 'cycle', 'shift',
-    'fade', 'collapse', 'endless', 'indefinite', 'ephemeral', 'eternal',
-    'adjourn', 'chronolog', 'simultaneous', 'deadline', 'duration'
+    'temporary', 'permanent', 'cycle', 'fade', 'collapse', 'endless',
+    'indefinite', 'ephemeral', 'eternal', 'chronolog', 'simultaneous', 'duration'
   ]
 };
 
-function getWordText(w) {
+// Use word + definition + collocations only (contextMeaning/vibeCheck often
+// repeat boilerplate like "formal meetings or business reports" across unrelated words).
+function getCoreWordText(w) {
   return [
     w?.word,
     w?.definition,
-    w?.contextMeaning,
-    w?.vibeCheck,
-    w?.origin,
     Array.isArray(w?.collocations) ? w.collocations.join(' ') : ''
   ].filter(Boolean).join(' ').toLowerCase();
 }
 
 function extractDomains(wordObj) {
-  const hay = getWordText(wordObj);
+  const hay = getCoreWordText(wordObj);
   const domains = new Set();
   for (const [domain, keywords] of Object.entries(DOMAIN_KEYWORDS)) {
     if (keywords.some((kw) => {
@@ -85,7 +84,7 @@ function extractDomains(wordObj) {
   }
   const pos = String(wordObj?.partOfSpeech || '').toLowerCase();
   if (pos.includes('latin') || /\blatin\b/.test(String(wordObj?.origin || '').toLowerCase())) {
-    if (/\blaw|legal|court|parliament|official|formal\b/.test(hay)) {
+    if (/\blaw|legal|court|hearing|adjourn|parliament|official|summons|writ\b/.test(hay)) {
       domains.add('legal_civic');
     }
   }
@@ -93,7 +92,7 @@ function extractDomains(wordObj) {
 }
 
 function extractContentStems(wordObj) {
-  const tokens = getWordText(wordObj)
+  const tokens = getCoreWordText(wordObj)
     .replace(/[^a-z\s-]/g, ' ')
     .split(/\s+/)
     .filter((t) => t.length >= 4 && !STOPWORDS.has(t));
@@ -180,16 +179,15 @@ export function pickSmartCombo(queue = [], maxCount = 3) {
   const sorted = [...list].sort((a, b) => getQueueStart(a) - getQueueStart(b));
   const targetMax = Math.max(2, Math.min(3, maxCount));
 
-  // Choose the strongest anchor pair among the oldest 8 words (or full queue if smaller)
-  const anchorPool = sorted.slice(0, Math.min(sorted.length, 10));
+  // Score pairs across the oldest window so strong real matches always beat weak oldest-pair ties.
+  const anchorPool = sorted.slice(0, Math.min(sorted.length, 12));
   let bestPair = [sorted[0], sorted[1]];
   let bestPairScore = -Infinity;
 
-  for (let i = 0; i < Math.min(anchorPool.length, 5); i++) {
+  for (let i = 0; i < anchorPool.length; i++) {
     for (let j = i + 1; j < sorted.length; j++) {
       const { score } = scoreComboCompatibility(sorted[j], [anchorPool[i]], j);
-      // Slight anchor preference for draining the oldest few words
-      const adjusted = score + Math.max(0, 0.5 - i * 0.1);
+      const adjusted = score + Math.max(0, 0.25 - i * 0.02);
       if (adjusted > bestPairScore) {
         bestPairScore = adjusted;
         bestPair = [anchorPool[i], sorted[j]];
